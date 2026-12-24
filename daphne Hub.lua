@@ -170,52 +170,52 @@ local function LoadImage(url, filename)
     return nil
 end
 
--- OBS: o Roblox NÃO suporta .webp. Converta as imagens do Rem para .png/.jpg.
+-- A Rem usa o mesmo JPEG no fundo e no botão.
 local ThemesData = {
     Daphne = {
-        Wallpaper = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/39eaa07f5996adf8d7cee7a7010e496b.jpg",
+        Wallpaper = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/daphne_bg.jpg",
         WallpaperFile = "daphne_bg.jpg",
-        Button = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/432d738f3208ac3d8e828f183ca286f6.jpg",
+        Button = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/daphne_btn.jpg",
         ButtonFile = "daphne_btn.jpg",
         BorderColor = Color3.fromRGB(180, 100, 255),
         Accent = nil
     },
     Echidna = {
-        Wallpaper = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/7fc8386f0c88de03b12278d8c7b5e161.jpg",
+        Wallpaper = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/echidna_bg.jpg",
         WallpaperFile = "echidna_bg.jpg",
-        Button = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/cdc29a5e973d877bf988fde59b258173.jpg",
+        Button = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/echidna_btn.jpg",
         ButtonFile = "echidna_btn.jpg",
         BorderColor = Color3.fromRGB(0, 0, 0),
         Accent = Color3.fromRGB(200, 200, 218)
     },
     Rem = {
-        Wallpaper = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/0e0d1960fcd44de9ab38d466eea8d332.webp",
-        WallpaperFile = "rem_bg.webp",
-        Button = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/6e130b6dc69747c7828a122faab45b69.webp",
-        ButtonFile = "rem_btn.webp",
+        Wallpaper = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/rem.jpeg",
+        WallpaperFile = "rem.jpeg",
+        Button = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/rem.jpeg",
+        ButtonFile = "rem.jpeg",
         BorderColor = Color3.fromRGB(50, 150, 255),
         Accent = Color3.fromRGB(70, 140, 255)
     },
     ["Emília"] = {
-        Wallpaper = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/0fc15f7ab964a63013f200d57e572b2f.jpg",
+        Wallpaper = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/emilia_bg.jpg",
         WallpaperFile = "emilia_bg.jpg",
-        Button = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/adfbfb0e6a025e038add8b615d353986.jpg",
+        Button = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/emilia_btn.jpg",
         ButtonFile = "emilia_btn.jpg",
         BorderColor = Color3.fromRGB(255, 255, 255),
         Accent = Color3.fromRGB(175, 220, 255)
     },
     Shaula = {
-        Wallpaper = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/5a6159c30536b4c32818c17469b87ad9.jpg",
+        Wallpaper = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/shaula_bg.jpg",
         WallpaperFile = "shaula_bg.jpg",
-        Button = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/aa78c40bf14df69b9190dd9f7c7ba53f.jpg",
+        Button = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/shaula_btn.jpg",
         ButtonFile = "shaula_btn.jpg",
         BorderColor = Color3.fromRGB(120, 70, 40),
         Accent = Color3.fromRGB(215, 150, 90)
     },
     Beatrice = {
-        Wallpaper = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/b664e5f267e2879c024c346136a4a8db.jpg",
+        Wallpaper = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/beatrice_bg.jpg",
         WallpaperFile = "beatrice_bg.jpg",
-        Button = "https://github.com/Kairj14/Imagens-projeto-daphne-hub/blob/main/e51fca75da07924486a1481e1adc9813.jpg",
+        Button = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/beatrice_btn.jpg",
         ButtonFile = "beatrice_btn.jpg",
         BorderColor = Color3.fromRGB(255, 220, 0),
         Accent = Color3.fromRGB(255, 215, 70)
@@ -982,8 +982,21 @@ end
 
 local CurrentThemeName = StartThemeName
 local CurrentTheme = ActiveThemes[CurrentThemeName]
-local CurrentWallpaperAsset = LoadImage(CurrentTheme.Wallpaper, CurrentTheme.WallpaperFile)
-local CurrentButtonAsset = LoadImage(CurrentTheme.Button, CurrentTheme.ButtonFile)
+local function LoadThemeImages(data)
+    if data.WallpaperFile == data.ButtonFile then
+        local asset = LoadImage(data.Wallpaper, data.WallpaperFile)
+        return asset, asset
+    end
+    local done, button = false, nil
+    task.spawn(function()
+        button = LoadImage(data.Button, data.ButtonFile)
+        done = true
+    end)
+    local wall = LoadImage(data.Wallpaper, data.WallpaperFile)
+    while not done do task.wait() end
+    return wall, button
+end
+local CurrentWallpaperAsset, CurrentButtonAsset = LoadThemeImages(CurrentTheme)
 
 local RegisteredThemes = {}
 local function ThemeKey(themeName) return "DaphneTheme_" .. themeName end
@@ -1867,8 +1880,29 @@ if not ESPGui.Parent then ESPGui.Parent = LocalPlayer:WaitForChild("PlayerGui") 
 local Entries = {}
 local ESPConn = nil
 local WHITE, BLACK = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
-local R6 = Enum.HumanoidRigType.R6
-local V3_UP = Vector3.new(0, 1, 0)
+-- Projeta os oito cantos da caixa orientada, inclusive com a câmera inclinada.
+local corners = {}
+for x = -1, 1, 2 do
+    for y = -1, 1, 2 do
+        for z = -1, 1, 2 do
+            table.insert(corners, Vector3.new(x, y, z) * 0.5)
+        end
+    end
+end
+
+local function ScreenBounds(cam, char, viewport)
+    local cf, size = char:GetBoundingBox()
+    local left, top, right, bottom = math.huge, math.huge, -math.huge, -math.huge
+    for _, corner in ipairs(corners) do
+        local p = cam:WorldToViewportPoint(cf * (size * corner))
+        if p.Z <= 0.01 then return nil end
+        left, top = math.min(left, p.X), math.min(top, p.Y)
+        right, bottom = math.max(right, p.X), math.max(bottom, p.Y)
+    end
+    if right < 0 or bottom < 0 or left > viewport.X or top > viewport.Y then return nil end
+    local x, y = math.floor(left), math.floor(top)
+    return x, y, math.max(2, math.ceil(right) - x), math.max(2, math.ceil(bottom) - y)
+end
 
 local function MakeLabel(textSize, anchorY)
     local l = Instance.new("TextLabel")
@@ -2019,12 +2053,13 @@ local function ESPUpdate(dt)
         Settings.ESPBox, Settings.ESPName, Settings.ESPDistance, Settings.ESPArrow, Settings.ESPOutline
     local metros = Settings.ESPDistUnit == "Meters"
     local drawAny = sBox or sName or sDist or sArrow
+    local viewport = cam.ViewportSize
 
     for plr, e in pairs(Entries) do
         local char = plr.Character
         if e.char ~= char then
             ResolveEntry(e, true)
-        elseif char and not (e.hrp and e.head and e.hum and e.hrp.Parent and e.head.Parent) then
+        elseif char and not (e.hrp and e.head and e.hum and e.hrp.Parent and e.head.Parent and e.hum.Parent == char) then
             ResolveEntry(e, false)
         end
 
@@ -2040,23 +2075,10 @@ local function ESPUpdate(dt)
         end
 
         if alive and drawAny then
-            local hrpPos, hrpSize = hrp.Position, hrp.Size
-            local legs = (hum.RigType == R6 or hum.HipHeight < 0.1) and hrpSize.Y or hum.HipHeight
-            local topPos = head.Position + V3_UP * (head.Size.Y * 0.5 + 0.1)
-            local botPos = hrpPos - V3_UP * (hrpSize.Y * 0.5 + legs)
-            local tp = cam:WorldToViewportPoint(topPos)
-            local bp = cam:WorldToViewportPoint(botPos)
-
-            if tp.Z > 0 and bp.Z > 0 then
-                local worldH = math.max(topPos.Y - botPos.Y, 0.1)
-                local h = math.max(bp.Y - tp.Y, 2)
-                local w = h * ((hrpSize.X * 1.6) / worldH)
-                local cx = (tp.X + bp.X) * 0.5
-                local x = math.floor(cx - w * 0.5 + 0.5)
-                local y = math.floor(tp.Y + 0.5)
-                local fw, fh = math.floor(w + 0.5), math.floor(h + 0.5)
-                local cxr = math.floor(cx + 0.5)
-                local dist = (origin - hrpPos).Magnitude
+            local x, y, fw, fh = ScreenBounds(cam, char, viewport)
+            if x then
+                local cxr = x + math.floor(fw * 0.5)
+                local dist = (sDist or sArrow) and (origin - hrp.Position).Magnitude or 0
 
                 e.shown = true
 
@@ -2070,7 +2092,7 @@ local function ESPUpdate(dt)
 
                 local arrowH = 0
                 if sArrow then
-                    arrowH = math.clamp(math.floor(h * 0.3), 12, 44)
+                    arrowH = math.clamp(math.floor(fh * 0.3), 12, 44)
                     local a = e.arrow
                     a.Size = UDim2.fromOffset(arrowH * 2, arrowH)
                     a.TextSize = arrowH
@@ -2090,13 +2112,12 @@ local function ESPUpdate(dt)
                 e.name.Visible = sName
 
                 if sDist then
-                    local txt
-                    if metros then
-                        txt = string.format("%.1f m", math.floor(dist * 0.28 * 10 + 0.5) / 10)
-                    else
-                        txt = string.format("%d studs", math.floor(dist + 0.5))
+                    local value = math.floor(dist * (metros and 2.8 or 1) + 0.5)
+                    if e.lastDist ~= value or e.lastMeters ~= metros then
+                        e.lastDist, e.lastMeters = value, metros
+                        e.dist.Text = metros and string.format("%.1f m", value / 10)
+                            or string.format("%d studs", value)
                     end
-                    if e.lastDist ~= txt then e.lastDist = txt; e.dist.Text = txt end
                     e.dist.Position = UDim2.fromOffset(cxr, y + fh + 2)
                 end
                 e.dist.Visible = sDist
@@ -2454,8 +2475,7 @@ local function ApplyTheme(Value)
     local token = ThemeToken
 
     task.spawn(function()
-        local newWall = LoadImage(selectedData.Wallpaper, selectedData.WallpaperFile)
-        local newButton = LoadImage(selectedData.Button, selectedData.ButtonFile)
+        local newWall, newButton = LoadThemeImages(selectedData)
 
         if not Active or token ~= ThemeToken then return end
         SetBarImages(Value, newWall, newButton)
@@ -2653,8 +2673,7 @@ task.spawn(function()
         local data = ActiveThemes[name]
         if data then
             for attempt = 1, 3 do
-                local w = LoadImage(data.Wallpaper, data.WallpaperFile)
-                local b = LoadImage(data.Button, data.ButtonFile)
+                local w, b = LoadThemeImages(data)
                 SetBarImages(name, w, b)
                 if w and b then
                     local list = { w }
