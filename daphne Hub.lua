@@ -96,14 +96,12 @@ if genv._DaphneHubLoaded then
     return
 end
 genv._DaphneHubLoaded = true
-
+local cleanupOnError
 local ok, err = pcall(function()
 
-local Fluent = loadstring(game:HttpGet("https://github.com/StyearX/Fluent-Modded/releases/download/1.6.0/main.lua"))()
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
-local ContentProvider = game:GetService("ContentProvider")
 local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
@@ -111,27 +109,47 @@ local Lighting = game:GetService("Lighting")
 local TeleportService = game:GetService("TeleportService")
 local GuiService = game:GetService("GuiService")
 local LocalPlayer = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
+assert(LocalPlayer, "LocalPlayer indisponível. Abra o hub após entrar no jogo.")
 
-local origFluentDestroy = Fluent.Destroy
+local function Mount(gui)
+    pcall(function() gui.Parent = CoreGui end)
+    if not gui.Parent then
+        gui.Parent = assert(LocalPlayer:WaitForChild("PlayerGui", 10), "PlayerGui indisponível")
+    end
+end
+local Active, Connections, MinimizerGui, MinimizerBtnObj, MinimizerOutline = true, {}, nil, nil, nil
+local ShuttingDown = false
+local Cleanups = {}
+
+local function Track(conn)
+    if conn then table.insert(Connections, conn) end
+    return conn
+end
+
+local function OnShutdown(fn) table.insert(Cleanups, fn) end
+
+local function ShutdownEverything()
+    if ShuttingDown then return end
+    ShuttingDown, Active = true, false
+    for _, conn in ipairs(Connections) do pcall(function() conn:Disconnect() end) end
+    for i = #Cleanups, 1, -1 do pcall(Cleanups[i]) end
+    table.clear(Connections)
+    table.clear(Cleanups)
+    if MinimizerGui then pcall(function() MinimizerGui:Destroy() end) end
+    MinimizerGui, MinimizerBtnObj, MinimizerOutline = nil, nil, nil
+    genv._DaphneHubLoaded = false
+end
+cleanupOnError = ShutdownEverything
 
 math.randomseed(math.floor(os.clock() * 1000000) + os.time())
 
 -- ==================== CONFIGURAÇÕES AJUSTÁVEIS ====================
 local BG_TRANSPARENCY      = 0
-local ELEMENT_TRANSPARENCY = 0.62   -- toggles/opções do Fluent (maior = mais transparente)
+local ELEMENT_TRANSPARENCY = 0.62   -- toggles/opções (maior = mais transparente)
 local CARD_TRANSPARENCY    = 0.5    -- cartões personalizados
 
 local SPECIAL_USER_ID = 10702584664
 local IsSpecial = LocalPlayer.UserId == SPECIAL_USER_ID
-
-local function GetIdealSize()
-    local vs = Camera.ViewportSize
-    return UDim2.fromOffset(
-        math.clamp(math.floor(vs.X * 0.38), 360, 520),
-        math.clamp(math.floor(vs.Y * 0.48), 320, 460)
-    )
-end
 
 -- ==================== IMAGENS (com cache em disco) ====================
 local function ConvertGitHubUrl(url)
@@ -151,22 +169,51 @@ end
 
 local ImageCache = {}
 
+-- Um nome novo em main não invalida o endereço da versão já verificada.
+local ImageRevision = "636f67f49dcb0d6d7439200010b3e34b32eaaad2"
+local function ValidJPEG(data)
+    return type(data) == "string" and #data > 32 and data:sub(1, 3) == "\255\216\255"
+        and data:find("\255\217", 4, true) ~= nil
+end
+
 local function LoadImage(url, filename)
     if ImageCache[filename] then return ImageCache[filename] end
     if not (writefile and getcustomasset) then return nil end
     local cname = "dh_" .. UrlHash(url) .. "_" .. filename
-    local success, result = pcall(function()
-        if not (isfile and isfile(cname)) then
-            local data = game:HttpGet(ConvertGitHubUrl(url))
-            if not data or #data == 0 then error("vazio") end
-            writefile(cname, data)
+    local function register()
+        local okAsset, asset = pcall(getcustomasset, cname)
+        if okAsset and type(asset) == "string" and asset ~= "" then
+            ImageCache[filename] = asset
+            return asset
         end
-        return getcustomasset(cname)
-    end)
-    if success and result then
-        ImageCache[filename] = result
-        return result
     end
+    if readfile then
+        local okRead, bytes = pcall(function()
+            if not isfile or isfile(cname) then return readfile(cname) end
+        end)
+        if okRead and ValidJPEG(bytes) then
+            local asset = register()
+            if asset then return asset end
+        end
+    end
+    local primary = ConvertGitHubUrl(url)
+    local backup = primary:gsub("/main/", "/" .. ImageRevision .. "/", 1)
+    local reason
+    for _, source in ipairs({primary, backup}) do
+        if not Active then return nil end
+        local okGet, data = pcall(function() return game:HttpGet(source) end)
+        if not Active then return nil end
+        if okGet and ValidJPEG(data) then
+            local written, errWrite = pcall(writefile, cname, data)
+            if not written then reason = errWrite; break end
+            local asset = register()
+            if asset then return asset end
+            reason = "getcustomasset"
+            break
+        end
+        reason = okGet and "resposta JPEG inválida" or data
+    end
+    warn("[daphne hub] Imagem indisponível", filename, reason)
     return nil
 end
 
@@ -178,7 +225,7 @@ local ThemesData = {
         Button = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/daphne_btn.jpg",
         ButtonFile = "daphne_btn.jpg",
         BorderColor = Color3.fromRGB(180, 100, 255),
-        Accent = nil
+        Accent = Color3.fromRGB(180, 100, 255)
     },
     Echidna = {
         Wallpaper = "https://raw.githubusercontent.com/Kairj14/Imagens-projeto-daphne-hub/main/echidna_bg.jpg",
@@ -323,22 +370,26 @@ end
 LoadConfig()
 
 local SaveQueued = false
-local function SaveConfig()
-    if SaveQueued or not writefile then return end
-    SaveQueued = true
-    task.delay(0.6, function()
-        SaveQueued = false
-        pcall(function()
-            writefile(CONFIG_FILE, HttpService:JSONEncode({
-                theme = Config.theme,
-                lang = Config.lang,
-                lastQuote = Config.lastQuote,
-                lastQuotes = Config.lastQuotes,
-                options = Settings,
-            }))
-        end)
+local function FlushConfig()
+    if not SaveQueued then return end
+    SaveQueued = false
+    local saved, problem = pcall(function()
+        writefile(CONFIG_FILE, HttpService:JSONEncode({
+            theme = Config.theme,
+            lang = Config.lang,
+            lastQuote = Config.lastQuote,
+            lastQuotes = Config.lastQuotes,
+            options = Settings,
+        }))
     end)
+    if not saved then warn("[daphne hub] Falha ao salvar configurações", problem) end
 end
+local function SaveConfig()
+    if not Active or SaveQueued or not writefile then return end
+    SaveQueued = true
+    task.delay(0.6, FlushConfig)
+end
+OnShutdown(FlushConfig)
 
 local StartThemeName = Config.theme or DefaultThemeName
 Config.theme = StartThemeName
@@ -368,7 +419,7 @@ local Strings = {
         themes_p_c = "Tap a bar to apply the theme. The circle shows the minimize button.",
         n_theme_t = "Theme changed", n_theme_c = "Theme updated to: %s",
         n_partial_t = "Theme partially applied",
-        n_partial_c = "Could not load all images for %s (.webp is not supported by Roblox).",
+        n_partial_c = "Could not load all images for %s.",
         cfg_p_t = "Auto-save",
         cfg_p_c = "All options (ESP, Misc, theme and language) are saved automatically and restored when you run the script again.",
         cfg_reset_t = "Restore defaults",
@@ -407,7 +458,7 @@ local Strings = {
         themes_p_c = "Toque em uma barra para aplicar o tema. A bolinha mostra o botão de minimizar.",
         n_theme_t = "Tema alterado", n_theme_c = "Tema atualizado para: %s",
         n_partial_t = "Tema parcialmente aplicado",
-        n_partial_c = "Não foi possível carregar todas as imagens de %s (formato .webp não é suportado pelo Roblox).",
+        n_partial_c = "Não foi possível carregar todas as imagens de %s.",
         cfg_p_t = "Salvamento automático",
         cfg_p_c = "Todas as opções (ESP, Misc, tema e idioma) são salvas automaticamente e restauradas ao executar de novo.",
         cfg_reset_t = "Restaurar padrões",
@@ -446,7 +497,7 @@ local Strings = {
         themes_p_c = "Toca una barra para aplicar el tema. El círculo muestra el botón de minimizar.",
         n_theme_t = "Tema cambiado", n_theme_c = "Tema actualizado a: %s",
         n_partial_t = "Tema aplicado parcialmente",
-        n_partial_c = "No se pudieron cargar todas las imágenes de %s (Roblox no admite .webp).",
+        n_partial_c = "No se pudieron cargar todas las imágenes de %s.",
         cfg_p_t = "Guardado automático",
         cfg_p_c = "Todas las opciones (ESP, Misc, tema e idioma) se guardan automáticamente y se restauran al ejecutar de nuevo.",
         cfg_reset_t = "Restaurar valores",
@@ -485,7 +536,7 @@ local Strings = {
         themes_p_c = "Нажмите на полосу, чтобы применить тему. Кружок показывает кнопку сворачивания.",
         n_theme_t = "Тема изменена", n_theme_c = "Тема обновлена: %s",
         n_partial_t = "Тема применена частично",
-        n_partial_c = "Не удалось загрузить все изображения для %s (Roblox не поддерживает .webp).",
+        n_partial_c = "Не удалось загрузить все изображения для %s.",
         cfg_p_t = "Автосохранение",
         cfg_p_c = "Все параметры (ESP, Разное, тема и язык) сохраняются автоматически и восстанавливаются при повторном запуске.",
         cfg_reset_t = "Сбросить настройки",
@@ -917,69 +968,7 @@ local function RandomQuote(themeName)
     return quote
 end
 
--- ==================== TEMA FLUENT ====================
-local function Hex(c) return "#" .. c:ToHex() end
 local function Shade(c, k) return c:Lerp(Color3.new(0, 0, 0), k) end
-local function Tint(c, k) return c:Lerp(Color3.new(1, 1, 1), k) end
-
-local function MakeTheme(name, background, accent)
-    local t = {
-        Name = name, Accent = "#b464ff", AcrylicMain = "#14101e", AcrylicBorder = "#28193c",
-        AcrylicGradient = ColorSequence.new(Color3.fromHex("#191228"), Color3.fromHex("#0f0a19")), AcrylicNoise = 0.85,
-        TitleBarLine = "#a050ff", Tab = "#322346", Element = "#2d1e41", ElementBorder = "#503278", InElementBorder = "#8c5adc",
-        ElementTransparency = ELEMENT_TRANSPARENCY, ElementBorderThickness = 0.5, ToggleSlider = "#8c46e6", ToggleToggled = "#c88cff",
-        SliderRail = "#3c285a", CheckboxUnchecked = "#503278", CheckboxChecked = "#8c5adc", CheckboxCheck = "#e6c8ff",
-        ProgressBarRail = "#2e1450", ProgressBarFill = "#a078f0", DropdownFrame = "#6433b4", DropdownHolder = "#6e46be",
-        DropdownBorder = "#502890", DropdownOption = "#7850c8", DropdownBorderThickness = 0.5, Keybind = "#8256d2",
-        Input = "#6433b4", InputFocused = "#966ee6", InputIndicator = "#aa82fa", Dialog = "#6e46be", DialogHolder = "#8256d2",
-        DialogHolderLine = "#5a32aa", DialogButton = "#8c64dc", DialogButtonBorder = "#502890", DialogBorder = "#7850c8",
-        DialogInput = "#6433b4", DialogInputLine = "#966ee6", Text = "#f0e6ff", SubText = "#b4a0d2", Hover = "#b464ff",
-        HoverChange = 0.5, Background = background or "", BackgroundTransparency = BG_TRANSPARENCY,
-    }
-
-    if accent then
-        local a = accent
-        t.Accent = Hex(a)
-        t.AcrylicMain = Hex(Shade(a, 0.9))
-        t.AcrylicBorder = Hex(Shade(a, 0.82))
-        t.AcrylicGradient = ColorSequence.new(Shade(a, 0.86), Shade(a, 0.93))
-        t.TitleBarLine = Hex(a)
-        t.Tab = Hex(Shade(a, 0.78))
-        t.Element = Hex(Shade(a, 0.8))
-        t.ElementBorder = Hex(Shade(a, 0.55))
-        t.InElementBorder = Hex(Shade(a, 0.3))
-        t.ToggleSlider = Hex(Shade(a, 0.15))
-        t.ToggleToggled = Hex(Tint(a, 0.25))
-        t.SliderRail = Hex(Shade(a, 0.7))
-        t.CheckboxUnchecked = Hex(Shade(a, 0.55))
-        t.CheckboxChecked = Hex(Shade(a, 0.15))
-        t.CheckboxCheck = Hex(Tint(a, 0.85))
-        t.ProgressBarRail = Hex(Shade(a, 0.75))
-        t.ProgressBarFill = Hex(a)
-        t.DropdownFrame = Hex(Shade(a, 0.5))
-        t.DropdownHolder = Hex(Shade(a, 0.45))
-        t.DropdownBorder = Hex(Shade(a, 0.6))
-        t.DropdownOption = Hex(Shade(a, 0.38))
-        t.Keybind = Hex(Shade(a, 0.3))
-        t.Input = Hex(Shade(a, 0.5))
-        t.InputFocused = Hex(Shade(a, 0.3))
-        t.InputIndicator = Hex(Tint(a, 0.2))
-        t.Dialog = Hex(Shade(a, 0.45))
-        t.DialogHolder = Hex(Shade(a, 0.35))
-        t.DialogHolderLine = Hex(Shade(a, 0.5))
-        t.DialogButton = Hex(Shade(a, 0.25))
-        t.DialogButtonBorder = Hex(Shade(a, 0.6))
-        t.DialogBorder = Hex(Shade(a, 0.4))
-        t.DialogInput = Hex(Shade(a, 0.5))
-        t.DialogInputLine = Hex(Shade(a, 0.3))
-        t.Hover = Hex(a)
-        t.Text = Hex(Tint(a, 0.92))
-        t.SubText = Hex(Tint(a, 0.55))
-    end
-
-    return t
-end
-
 local CurrentThemeName = StartThemeName
 local CurrentTheme = ActiveThemes[CurrentThemeName]
 local function LoadThemeImages(data)
@@ -989,381 +978,15 @@ local function LoadThemeImages(data)
     end
     local done, button = false, nil
     task.spawn(function()
-        button = LoadImage(data.Button, data.ButtonFile)
+        local success, result = pcall(LoadImage, data.Button, data.ButtonFile)
         done = true
+        if success then button = result else warn("[daphne hub] Botão", result) end
     end)
     local wall = LoadImage(data.Wallpaper, data.WallpaperFile)
-    while not done do task.wait() end
+    local deadline = os.clock() + 12
+    while Active and not done and os.clock() < deadline do task.wait() end
     return wall, button
 end
-local CurrentWallpaperAsset, CurrentButtonAsset = LoadThemeImages(CurrentTheme)
-
-local RegisteredThemes = {}
-local function ThemeKey(themeName) return "DaphneTheme_" .. themeName end
-
-local function RegisterTheme(themeName, asset)
-    local key = ThemeKey(themeName)
-    if not RegisteredThemes[key] then
-        local data = ActiveThemes[themeName]
-        Fluent:AddTheme(MakeTheme(key, asset, data and data.Accent or nil))
-        RegisteredThemes[key] = true
-    end
-    return key
-end
-
-local StartThemeKey = RegisterTheme(CurrentThemeName, CurrentWallpaperAsset)
-
-local Window = Fluent:CreateWindow({
-    Title = "daphne hub", SubTitle = "by Kai", TabWidth = 140, Size = GetIdealSize(),
-    Acrylic = true, Theme = StartThemeKey, MinimizeKey = Enum.KeyCode.LeftControl
-})
-
-local Active, Connections, MinimizerGui, MinimizerBtnObj, MinimizerOutline = true, {}, nil, nil, nil
-local ShuttingDown = false
-local Cleanups = {}
-
-local function Track(conn)
-    if conn then table.insert(Connections, conn) end
-    return conn
-end
-
-local function OnShutdown(fn) table.insert(Cleanups, fn) end
-
--- ==================== FECHAMENTO TOTAL ====================
-local function ShutdownEverything()
-    if ShuttingDown then return end
-    ShuttingDown = true
-    Active = false
-    genv._DaphneHubLoaded = false
-
-    pcall(function() if MinimizerGui then MinimizerGui:Destroy(); MinimizerGui = nil end end)
-    MinimizerBtnObj, MinimizerOutline = nil, nil
-
-    for _, fn in ipairs(Cleanups) do pcall(fn) end
-    Cleanups = {}
-
-    for _, conn in ipairs(Connections) do
-        pcall(function()
-            if typeof(conn) == "RBXScriptConnection" then conn:Disconnect() end
-        end)
-    end
-    Connections = {}
-
-    pcall(function() if Window and Window.Destroy then Window:Destroy() end end)
-    pcall(function() if origFluentDestroy then origFluentDestroy(Fluent) end end)
-
-    pcall(function()
-        for _, gui in ipairs(CoreGui:GetChildren()) do
-            local n = string.lower(gui.Name)
-            if n:find("fluent") or n:find("daphne") then gui:Destroy() end
-        end
-    end)
-end
-
-pcall(function() Fluent.Destroy = function() ShutdownEverything() end end)
-
--- ==================== NOTIFICAÇÕES NO CANTO SUPERIOR DIREITO ====================
-local NotifHolder = nil
-
-local function EnsureNotificationsTopRight()
-    if NotifHolder and NotifHolder.Parent then return end
-    pcall(function()
-        local roots = {}
-        local gui = Window and Window.Root and Window.Root:FindFirstAncestorOfClass("ScreenGui")
-        if gui then table.insert(roots, gui) end
-        if Fluent.GUI then table.insert(roots, Fluent.GUI) end
-
-        for _, root in ipairs(roots) do
-            for _, d in ipairs(root:GetDescendants()) do
-                if d:IsA("Frame") and d.AnchorPoint == Vector2.new(1, 1) then
-                    local layout = d:FindFirstChildOfClass("UIListLayout")
-                    if layout and layout.VerticalAlignment == Enum.VerticalAlignment.Bottom then
-                        d.AnchorPoint = Vector2.new(1, 0)
-                        d.Position = UDim2.new(d.Position.X.Scale, d.Position.X.Offset, 0, 30)
-                        d.Size = UDim2.new(d.Size.X.Scale, d.Size.X.Offset, 1, -60)
-                        layout.VerticalAlignment = Enum.VerticalAlignment.Top
-                        NotifHolder = d
-                        return
-                    end
-                end
-            end
-        end
-    end)
-end
-
-local function Notify(cfg)
-    if ShuttingDown then return end
-    EnsureNotificationsTopRight()
-    pcall(function() Fluent:Notify(cfg) end)
-    -- só reprocura se o holder ainda não foi encontrado (evita varrer a GUI toda vez)
-    if not (NotifHolder and NotifHolder.Parent) then EnsureNotificationsTopRight() end
-end
-
-task.defer(EnsureNotificationsTopRight)
-
--- ==================== WALLPAPER ====================
-local ThemeCounter = 0
-local WallpaperTargets = nil
-
-local function StyleWallpaper(obj)
-    pcall(function()
-        obj.ScaleType = Enum.ScaleType.Crop
-        obj.ResampleMode = Enum.ResamplerMode.Default
-        obj.ImageTransparency = BG_TRANSPARENCY
-    end)
-end
-
-local function ApplyWallpaper(asset)
-    if not asset then return false end
-
-    if WallpaperTargets then
-        local stillValid = false
-        for _, obj in ipairs(WallpaperTargets) do
-            if obj and obj.Parent then
-                obj.Image = asset
-                StyleWallpaper(obj)
-                stillValid = true
-            end
-        end
-        if stillValid then return true end
-        WallpaperTargets = nil
-    end
-
-    local found = {}
-
-    pcall(function()
-        local w = Fluent.Window
-        if w and w.AcrylicPaint and w.AcrylicPaint.Wallpaper then
-            table.insert(found, w.AcrylicPaint.Wallpaper)
-        end
-    end)
-
-    if #found == 0 then
-        pcall(function()
-            if Window.AcrylicPaint and Window.AcrylicPaint.Wallpaper then
-                table.insert(found, Window.AcrylicPaint.Wallpaper)
-            end
-        end)
-    end
-
-    if #found == 0 then
-        pcall(function()
-            local root = Window.Root
-            if not root then return end
-            for _, key in ipairs({ "wallpaper", "background" }) do
-                for _, d in ipairs(root:GetDescendants()) do
-                    if d:IsA("ImageLabel") and string.lower(d.Name):find(key, 1, true) then
-                        table.insert(found, d)
-                    end
-                end
-                if #found > 0 then return end
-            end
-        end)
-    end
-
-    if #found > 0 then
-        for _, obj in ipairs(found) do
-            pcall(function() obj.Image = asset end)
-            StyleWallpaper(obj)
-        end
-        WallpaperTargets = found
-        return true
-    end
-
-    local applied = false
-    pcall(function()
-        ThemeCounter += 1
-        local newName = "DaphneFallback_" .. ThemeCounter
-        Fluent:AddTheme(MakeTheme(newName, asset, CurrentTheme and CurrentTheme.Accent or nil))
-        Fluent:SetTheme(newName)
-        applied = true
-    end)
-    return applied
-end
-
-task.defer(function()
-    if Active and CurrentWallpaperAsset then ApplyWallpaper(CurrentWallpaperAsset) end
-end)
-
--- ==================== BOTÃO MINIMIZAR ====================
-do
-    MinimizerGui = Instance.new("ScreenGui")
-    MinimizerGui.Name = "DaphneMinimizer"
-    MinimizerGui.ResetOnSpawn = false
-    MinimizerGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    pcall(function() MinimizerGui.Parent = CoreGui end)
-    if not MinimizerGui.Parent then MinimizerGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
-
-    MinimizerBtnObj = Instance.new("ImageButton")
-    MinimizerBtnObj.Name = "MinBtn"
-    MinimizerBtnObj.Size = UDim2.fromOffset(52, 52)
-    MinimizerBtnObj.Position = UDim2.new(0, 20, 0.5, -26)
-    MinimizerBtnObj.BackgroundTransparency = 1
-    MinimizerBtnObj.BorderSizePixel = 0
-    MinimizerBtnObj.AutoButtonColor = false
-    MinimizerBtnObj.Image = CurrentButtonAsset or ""
-    MinimizerBtnObj.ScaleType = Enum.ScaleType.Crop
-    MinimizerBtnObj.ResampleMode = Enum.ResamplerMode.Default
-    MinimizerBtnObj.Parent = MinimizerGui
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(1, 0)
-    corner.Parent = MinimizerBtnObj
-
-    local scale = Instance.new("UIScale")
-    scale.Scale = 1
-    scale.Parent = MinimizerBtnObj
-
-    MinimizerOutline = Instance.new("UIStroke")
-    MinimizerOutline.Name = "DaphneOutline"
-    MinimizerOutline.Color = CurrentTheme.BorderColor
-    MinimizerOutline.Thickness = 1.5
-    MinimizerOutline.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    MinimizerOutline.LineJoinMode = Enum.LineJoinMode.Round
-    MinimizerOutline.Parent = MinimizerBtnObj
-
-    local function tweenScale(target)
-        pcall(function()
-            TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = target }):Play()
-        end)
-    end
-
-    Track(MinimizerBtnObj.MouseEnter:Connect(function() tweenScale(1.1) end))
-    Track(MinimizerBtnObj.MouseLeave:Connect(function() tweenScale(1) end))
-
-    local dragging, moved, dragStart, startPos = false, false, nil, nil
-
-    Track(MinimizerBtnObj.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-            dragging, moved, dragStart, startPos = true, false, input.Position, MinimizerBtnObj.Position
-        end
-    end))
-
-    Track(MinimizerBtnObj.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end))
-
-    Track(UserInputService.InputChanged:Connect(function(input)
-        if not dragging or not MinimizerBtnObj then return end
-        if input.UserInputType ~= Enum.UserInputType.MouseMovement
-        and input.UserInputType ~= Enum.UserInputType.Touch then return end
-        if not dragStart or not startPos then return end
-        local delta = input.Position - dragStart
-        if delta.Magnitude > 8 then
-            moved = true
-            MinimizerBtnObj.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
-        end
-    end))
-
-    Track(MinimizerBtnObj.MouseButton1Click:Connect(function()
-        if not Active or moved then return end
-        local okMin = pcall(function() Window:Minimize() end)
-        if not okMin then
-            pcall(function()
-                if Window.Root then Window.Root.Visible = not Window.Root.Visible end
-            end)
-        end
-    end))
-end
-
--- ==================== FECHAR (X da GUI: 2 confirmações) ====================
-local origDialog = Window.Dialog
-local CloseDialogOpen = false
-
-local function AskDeleteHub()
-    if not Active or ShuttingDown or not Window or CloseDialogOpen then return end
-    CloseDialogOpen = true
-
-    origDialog(Window, {
-        Title = T("dlg1_t"),
-        Content = T("dlg1_c"),
-        Buttons = {
-            { Title = T("dlg_no"), Callback = function() CloseDialogOpen = false end },
-            { Title = T("dlg_yes"), Callback = function()
-                task.delay(0.3, function()
-                    if not Active or ShuttingDown then return end
-                    origDialog(Window, {
-                        Title = T("dlg2_t"),
-                        Content = T("dlg2_c"),
-                        Buttons = {
-                            { Title = T("dlg_no"), Callback = function() CloseDialogOpen = false end },
-                            { Title = T("dlg_yes2"), Callback = function()
-                                CloseDialogOpen = false
-                                ShutdownEverything()
-                            end }
-                        }
-                    })
-                end)
-            end }
-        }
-    })
-end
-
-local function IsFluentCloseDialog(cfg)
-    if type(cfg) ~= "table" then return false end
-    local t = string.lower(tostring(cfg.Title or ""))
-    local c = string.lower(tostring(cfg.Content or ""))
-    return t == "close" or c:find("unload", 1, true) ~= nil or c:find("close the", 1, true) ~= nil
-end
-
-if origDialog then
-    pcall(function()
-        Window.Dialog = function(self, cfg)
-            if IsFluentCloseDialog(cfg) then return AskDeleteHub() end
-            return origDialog(self, cfg)
-        end
-    end)
-end
-
-local function AddTabSafe(title, icons)
-    if type(icons) ~= "table" then icons = { icons } end
-    for _, icon in ipairs(icons) do
-        local valid = true
-        local okIcon, res = pcall(function() return Fluent:GetIcon(icon) end)
-        if okIcon and (res == nil or res == "") then valid = false end
-        if valid then
-            local okTab, tab = pcall(function()
-                return Window:AddTab({ Title = title, Icon = icon })
-            end)
-            if okTab and tab then return tab end
-        end
-    end
-    return Window:AddTab({ Title = title, Icon = icons[1] })
-end
-
--- ==================== ABAS ====================
-local InfoTab = AddTabSafe(T("tab_info"), { "solar/info-circle-bold", "info" })
-local Main = AddTabSafe(T("tab_main"), { "solar/home-bold", "home" })
-local ESPTab = AddTabSafe(T("tab_esp"), { "solar/eye-bold", "eye" })
-local MiscTab = AddTabSafe(T("tab_misc"), { "solar/widget-bold", "solar/magic-stick-3-bold", "layout-grid" })
-local ConfigTab = AddTabSafe(T("tab_config"), { "solar/settings-bold", "solar/settings-minimalistic-bold", "settings" })
-local ThemesTab = AddTabSafe(T("tab_themes"), { "solar/pallete-2-bold", "solar/palette-bold", "palette" })
-
-local Toggles = {}
-local Dropdowns = {}
-local OutlineSlider = nil
-
-local function AddSetting(tab, key, titleKey, descKey, onChange)
-    Toggles[key] = tab:AddToggle("T_" .. key, {
-        Title = T(titleKey),
-        Description = T(descKey),
-        Default = Settings[key],
-        Callback = function(v)
-            if not Active then return end
-            Settings[key] = v
-            SaveConfig()
-            if onChange then onChange(v) end
-        end
-    })
-end
-
 -- ==================== HELPERS DE UI PERSONALIZADA ====================
 local COL_TEXT = Color3.fromRGB(245, 245, 252)
 local COL_SUB = Color3.fromRGB(185, 185, 202)
@@ -1446,27 +1069,476 @@ local function LockScroll(container, locked)
     pcall(function() container.ScrollingEnabled = not locked end)
 end
 
--- ==================== TROCA DE IDIOMA ====================
-local function Retranslate()
-    local roots = {}
-    pcall(function()
-        local gui = Window and Window.Root and Window.Root:FindFirstAncestorOfClass("ScreenGui")
-        if gui then table.insert(roots, gui) end
-    end)
-    pcall(function()
-        if Fluent.GUI and Fluent.GUI ~= roots[1] then table.insert(roots, Fluent.GUI) end
-    end)
-    for _, root in ipairs(roots) do
-        for _, d in ipairs(root:GetDescendants()) do
-            if d:IsA("TextLabel") or d:IsA("TextButton") then
-                local key = RevMap[d.Text]
-                if key then
-                    local new = T(key)
-                    if new ~= d.Text then pcall(function() d.Text = new end) end
-                end
-            end
+-- A interface usa apenas componentes nativos. Nenhum download de código na inicialização.
+local function CreateWindow()
+    local win = {tabs = {}, selected = 1}
+    local gui = Instance.new("ScreenGui")
+    OnShutdown(function() gui:Destroy() end)
+    gui.Name = "DaphneHub"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 10
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    Mount(gui)
+
+    local function add(kind, parent, props)
+        local obj = Instance.new(kind)
+        if obj:IsA("GuiObject") then
+            obj.BackgroundTransparency = 1
+            obj.BorderSizePixel = 0
+        end
+        for key, value in pairs(props) do obj[key] = value end
+        obj.Parent = parent
+        return obj
+    end
+
+    local full = UDim2.fromScale(1, 1)
+    local function stack(parent, gap, pad)
+        add("UIListLayout", parent, {
+            SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, gap),
+        })
+        if pad then
+            local p = UDim.new(0, pad)
+            add("UIPadding", parent, {PaddingTop=p, PaddingBottom=p, PaddingLeft=p, PaddingRight=p})
         end
     end
+
+    local function label(parent, value, size, bold, order)
+        local l = MakeText(parent, value, size, bold and Enum.Font.GothamBold or Enum.Font.Gotham,
+            bold and COL_TEXT or Color3.fromRGB(223, 221, 235), UDim2.new(), UDim2.new(1, 0, 0, 0))
+        l.TextTruncate = Enum.TextTruncate.None
+        l.TextWrapped = true
+        l.AutomaticSize = Enum.AutomaticSize.Y
+        l.LayoutOrder = order
+        return l
+    end
+
+    local function button(parent, value, pos, size, callback)
+        local b = add("TextButton", parent, {
+            Text = value, Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = COL_TEXT,
+            TextWrapped = true, Position = pos, Size = size,
+        })
+        Corner(b, UDim.new(0, 7))
+        b.Activated:Connect(function() if Active then callback() end end)
+        return b
+    end
+
+    local root = add("Frame", gui, {
+        Name = "Window", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Active = true, BackgroundTransparency = 0, ClipsDescendants = true,
+    })
+    win.Root = root
+    Corner(root, UDim.new(0, 14))
+    local border = add("UIStroke", root, {Thickness = 1.5, Transparency = 0.18})
+    local wall = add("ImageLabel", root, {
+        Name = "Wallpaper", Size = full, Image = "", ScaleType = Enum.ScaleType.Crop,
+        ImageTransparency = BG_TRANSPARENCY, ZIndex = 1,
+    })
+    Corner(wall, UDim.new(0, 14))
+    win.Wallpaper = wall
+    local shade = add("Frame", root, {
+        Size = full, ZIndex = 2, BackgroundColor3 = Color3.fromRGB(10, 9, 20), BackgroundTransparency = 0.62,
+    })
+    Corner(shade, UDim.new(0, 14))
+    add("UIGradient", shade, {
+        Rotation = 30, Transparency = NumberSequence.new(0, 0.55),
+    })
+
+    local scale = add("UIScale", root, {Scale = 1})
+    local expanded = false
+    local function resize()
+        local vs = gui.AbsoluteSize
+        if vs.X <= 0 or vs.Y <= 0 then
+            root.Size = UDim2.fromOffset(436, 306)
+            return
+        end
+        local w, h = math.max(vs.X - 20, 1), math.max(vs.Y - 20, 1)
+        scale.Scale = math.min(1, w / 436, h / 306)
+        w, h = math.floor(w / scale.Scale), math.floor(h / scale.Scale)
+        if not expanded then
+            w = math.min(w, math.clamp(math.floor(vs.X * 0.4), 460, 560))
+            h = math.min(h, math.clamp(math.floor(vs.Y * 0.52), 335, 475))
+        end
+        root.Size = UDim2.fromOffset(w, h)
+        root.Position = UDim2.fromScale(0.5, 0.5)
+    end
+    Track(gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize))
+    resize()
+
+    local bar = add("Frame", root, {Size = UDim2.new(1, 0, 0, 42), ZIndex = 3})
+    local drag = add("Frame", bar, {Size = UDim2.new(1, -130, 1, 0), Active = true})
+    MakeText(drag, "daphne hub", 17, Enum.Font.GothamBold, COL_TEXT, UDim2.fromOffset(15, 0), UDim2.fromOffset(108, 42))
+    MakeText(drag, "by Kai", 12, Enum.Font.GothamMedium, COL_SUB, UDim2.fromOffset(125, 1), UDim2.fromOffset(64, 42))
+    local line = add("Frame", bar, {Size = UDim2.new(1, -24, 0, 1), Position = UDim2.fromOffset(12, 41), BackgroundTransparency = 0.35})
+    local held, start, origin
+    drag.InputBegan:Connect(function(input)
+        if expanded or held then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            held, start, origin = input, input.Position, root.AbsolutePosition + root.AbsoluteSize * 0.5
+        end
+    end)
+    Track(UserInputService.InputEnded:Connect(function(input)
+        if input == held then held = nil end
+    end))
+    Track(UserInputService.InputChanged:Connect(function(input)
+        if not held or (input ~= held and (held.UserInputType ~= Enum.UserInputType.MouseButton1
+            or input.UserInputType ~= Enum.UserInputType.MouseMovement)) then return end
+        local delta, bounds, half = input.Position - start, gui.AbsoluteSize, root.AbsoluteSize * 0.5
+        root.Position = UDim2.fromOffset(
+            math.clamp(origin.X + delta.X, half.X, math.max(half.X, bounds.X - half.X)),
+            math.clamp(origin.Y + delta.Y, half.Y, math.max(half.Y, bounds.Y - half.Y)))
+    end))
+
+    function win:Minimize()
+        held = nil
+        root.Visible = not root.Visible
+    end
+    Track(UserInputService.InputBegan:Connect(function(input, handled)
+        if not handled and input.KeyCode == Enum.KeyCode.LeftControl then win:Minimize() end
+    end))
+    button(bar, "—", UDim2.new(1,-124,0,3), UDim2.fromOffset(38,36), function() win:Minimize() end)
+    button(bar, "□", UDim2.new(1,-85,0,3), UDim2.fromOffset(38,36), function()
+        expanded = not expanded
+        resize()
+    end)
+    button(bar, "×", UDim2.new(1,-46,0,3), UDim2.fromOffset(38,36), function()
+        if win.OnClose then win.OnClose() end
+    end).TextSize = 22
+
+    local function scroll(parent, pos, size)
+        local pane = add("ScrollingFrame", parent, {
+            Position = pos, Size = size, ZIndex = 3, CanvasSize = UDim2.new(),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+            ScrollBarThickness = 3, ScrollBarImageColor3 = COL_SUB, ClipsDescendants = true,
+        })
+        stack(pane, 7, 7)
+        return pane
+    end
+    local menu = scroll(root, UDim2.fromOffset(4, 46), UDim2.new(0, 142, 1, -51))
+    local paints = {}
+    function win:SelectTab(idx)
+        self.selected = idx
+        for i, tab in ipairs(self.tabs) do
+            tab.Container.Visible = i == idx
+            tab.Nav.BackgroundTransparency = i == idx and 0.1 or 0.54
+            tab.Nav.BackgroundColor3 = i == idx and Shade(CurrentTheme.Accent, 0.4) or COL_CARD
+            tab.Nav.Font = i == idx and Enum.Font.GothamBold or Enum.Font.GothamMedium
+        end
+    end
+
+    function win:RefreshTheme()
+        root.BackgroundColor3 = Shade(CurrentTheme.Accent, 0.88)
+        border.Color, line.BackgroundColor3 = CurrentTheme.BorderColor, CurrentTheme.Accent
+        self:SelectTab(self.selected)
+        for _, paint in ipairs(paints) do paint() end
+    end
+
+    local Tab = {}
+    Tab.__index = Tab
+    function win:AddTab(key)
+        local idx = #self.tabs + 1
+        local nav = button(menu, T(key), UDim2.new(), UDim2.new(1, 0, 0, 34), function() self:SelectTab(idx) end)
+        nav.LayoutOrder, nav.TextSize = idx, 13
+        local pane = scroll(root, UDim2.fromOffset(147, 46), UDim2.new(1, -155, 1, -51))
+        pane.Name, pane.Visible = key, idx == 1
+        local tab = setmetatable({Container = pane, Nav = nav, Key = key, order = 0}, Tab)
+        self.tabs[idx] = tab
+        return tab
+    end
+
+    function Tab:AddSection(title)
+        self.order += 1
+        label(self.Container, title, 15, true, self.order)
+    end
+
+    local function card(tab, cfg, reserve)
+        tab.order += 1
+        local frame = MakeCard(tab.Container, tab.order, 0)
+        frame.AutomaticSize = Enum.AutomaticSize.Y
+        frame.BackgroundTransparency = ELEMENT_TRANSPARENCY
+        local body = add("Frame", frame, {
+            Size = UDim2.new(1, -reserve, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        })
+        stack(body, 4, 11)
+        label(body, cfg.Title, 14, true, 1)
+        local description = cfg.Description or cfg.Content
+        if description and description ~= "" then label(body, description, 12, false, 2) end
+        return frame, body
+    end
+
+    function Tab:AddParagraph(cfg)
+        card(self, cfg, 0)
+    end
+
+    function Tab:AddButton(cfg)
+        local frame = card(self, cfg, 32)
+        MakeText(frame, "›", 22, Enum.Font.GothamBold, COL_TEXT, UDim2.new(1,-24,0,0), UDim2.new(0,22,1,0))
+        MakeTapOverlay(frame).Activated:Connect(cfg.Callback)
+    end
+
+    function Tab:AddToggle(key, cfg)
+        local frame = card(self, cfg, 50)
+        frame.Name = key
+        local track = add("Frame", frame, {
+            Position = UDim2.new(1,-48,0.5,-10), Size = UDim2.fromOffset(38,20), BackgroundTransparency = 0,
+        })
+        Corner(track, UDim.new(1,0))
+        local knob = add("Frame", track, {
+            Size = UDim2.fromOffset(14,14), BackgroundTransparency = 0, BackgroundColor3 = COL_TEXT,
+        })
+        Corner(knob, UDim.new(1,0))
+        local control = {Value = cfg.Default}
+        local function paint()
+            track.BackgroundColor3 = control.Value and CurrentTheme.Accent or Color3.fromRGB(78, 78, 94)
+            knob.Position = UDim2.fromOffset(control.Value and 21 or 3, 3)
+        end
+        table.insert(paints, paint)
+        paint()
+        function control:SetValue(v)
+            if self.Value == v then return end
+            self.Value = v
+            paint()
+            cfg.Callback(v)
+        end
+        MakeTapOverlay(frame).Activated:Connect(function() control:SetValue(not control.Value) end)
+        return control
+    end
+
+    function Tab:AddDropdown(key, cfg)
+        local frame, body = card(self, cfg, 0)
+        frame.Name = key
+        local control = {Value = cfg.Values[cfg.Default]}
+        local choices = {}
+        local selector = button(body, control.Value .. "  ▾", UDim2.new(), UDim2.new(1,0,0,30), function()
+            for _, opt in ipairs(choices) do opt.Visible = not opt.Visible end
+        end)
+        selector.LayoutOrder = 3
+        selector.BackgroundColor3, selector.BackgroundTransparency = COL_CARD, 0.2
+        function control:SetValue(value)
+            for _, opt in ipairs(choices) do opt.Visible = false end
+            self.Value, selector.Text = value, value .. "  ▾"
+            cfg.Callback(value)
+        end
+        for i, value in ipairs(cfg.Values) do
+            local opt = button(body, value, UDim2.new(), UDim2.new(1,0,0,30), function() control:SetValue(value) end)
+            opt.LayoutOrder, opt.Visible = i + 3, false
+            opt.BackgroundColor3, opt.BackgroundTransparency = COL_CARD, 0.25
+            choices[i] = opt
+        end
+        return control
+    end
+
+    function win:Dialog(cfg)
+        local mask = add("TextButton", root, {
+            Size = full, Text = "", AutoButtonColor = false, ZIndex = 20,
+            BackgroundColor3 = Color3.new(0,0,0), BackgroundTransparency = 0.32,
+        })
+        Corner(mask, UDim.new(0, 14))
+        local panel = add("Frame", mask, {
+            Size = UDim2.fromOffset(372,0), AutomaticSize = Enum.AutomaticSize.Y,
+            Position = UDim2.fromScale(0.5,0.5), AnchorPoint = Vector2.new(0.5,0.5),
+            BackgroundColor3 = COL_CARD, BackgroundTransparency = 0,
+        })
+        Corner(panel, UDim.new(0, 12))
+        stack(panel, 12, 18)
+        label(panel, cfg.Title, 17, true, 1)
+        label(panel, cfg.Content, 14, false, 2)
+        local row = add("Frame", panel, {Size = UDim2.new(1,0,0,38), LayoutOrder = 3})
+        for i, opt in ipairs(cfg.Buttons) do
+            local b = button(row, opt.Title, UDim2.new((i-1)*0.5,(i-1)*4,0,0), UDim2.new(0.5,-4,1,0), function()
+                mask:Destroy()
+                opt.Callback()
+            end)
+            b.BackgroundTransparency = 0
+            b.BackgroundColor3 = i == 1 and Color3.fromRGB(62,62,75) or Shade(CurrentTheme.Accent,0.38)
+        end
+    end
+
+    local notices = add("Frame", gui, {
+        AnchorPoint = Vector2.new(1,0), Position = UDim2.new(1,-12,0,12), Size = UDim2.new(1,-24,1,-24), ZIndex = 6,
+    })
+    add("UISizeConstraint", notices, {MaxSize = Vector2.new(305, 4096)})
+    stack(notices, 6)
+    local queue = {}
+    function win:Notify(cfg)
+        if not Active then return end
+        if #queue >= 3 then table.remove(queue, 1):Destroy() end
+        local note = add("Frame", notices, {
+            Size = UDim2.new(1,0,0,0), AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundColor3 = COL_CARD, BackgroundTransparency = 0.06,
+        })
+        table.insert(queue, note)
+        Corner(note, UDim.new(0, 10))
+        add("UIStroke", note, {Color = CurrentTheme.BorderColor, Transparency = 0.3})
+        stack(note, 4, 12)
+        label(note, cfg.Title, 14, true, 1)
+        label(note, cfg.Content, 13, false, 2)
+        task.delay(cfg.Duration or 4, function()
+            local i = table.find(queue, note)
+            if i then table.remove(queue, i):Destroy() end
+        end)
+    end
+    return win
+end
+
+local Window = CreateWindow()
+local function Notify(cfg) Window:Notify(cfg) end
+-- ==================== BOTÃO MINIMIZAR ====================
+do
+    MinimizerGui = Instance.new("ScreenGui")
+    MinimizerGui.Name = "DaphneMinimizer"
+    MinimizerGui.ResetOnSpawn = false
+    MinimizerGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    MinimizerGui.DisplayOrder = 11
+    Mount(MinimizerGui)
+
+    MinimizerBtnObj = Instance.new("ImageButton")
+    MinimizerBtnObj.Name = "MinBtn"
+    MinimizerBtnObj.Size = UDim2.fromOffset(52, 52)
+    MinimizerBtnObj.Position = UDim2.new(0, 20, 0.5, -26)
+    MinimizerBtnObj.BackgroundTransparency = 0
+    MinimizerBtnObj.BorderSizePixel = 0
+    MinimizerBtnObj.AutoButtonColor = false
+    MinimizerBtnObj.Image = ""
+    MinimizerBtnObj.BackgroundColor3 = COL_CARD
+    local initial = MakeText(MinimizerBtnObj, "D", 21, Enum.Font.GothamBold, COL_TEXT, UDim2.new(), UDim2.fromScale(1,1))
+    initial.Name = "Initial"
+    initial.TextXAlignment = Enum.TextXAlignment.Center
+    MinimizerBtnObj.ScaleType = Enum.ScaleType.Crop
+    MinimizerBtnObj.ResampleMode = Enum.ResamplerMode.Default
+    MinimizerBtnObj.Parent = MinimizerGui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = MinimizerBtnObj
+
+    local scale = Instance.new("UIScale")
+    scale.Scale = 1
+    scale.Parent = MinimizerBtnObj
+
+    MinimizerOutline = Instance.new("UIStroke")
+    MinimizerOutline.Name = "DaphneOutline"
+    MinimizerOutline.Color = CurrentTheme.BorderColor
+    MinimizerOutline.Thickness = 1.5
+    MinimizerOutline.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    MinimizerOutline.LineJoinMode = Enum.LineJoinMode.Round
+    MinimizerOutline.Parent = MinimizerBtnObj
+
+    local function tweenScale(target)
+        pcall(function()
+            TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = target }):Play()
+        end)
+    end
+
+    Track(MinimizerBtnObj.MouseEnter:Connect(function() tweenScale(1.1) end))
+    Track(MinimizerBtnObj.MouseLeave:Connect(function() tweenScale(1) end))
+
+    local dragging, moved, dragStart, startPos = false, false, nil, nil
+
+    Track(MinimizerBtnObj.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging, moved, dragStart, startPos = true, false, input.Position, MinimizerBtnObj.Position
+        end
+    end))
+
+    Track(MinimizerBtnObj.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+
+    Track(UserInputService.InputChanged:Connect(function(input)
+        if not dragging or not MinimizerBtnObj then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement
+        and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        if not dragStart or not startPos then return end
+        local delta = input.Position - dragStart
+        if delta.Magnitude > 8 then
+            moved = true
+            MinimizerBtnObj.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+
+    Track(MinimizerBtnObj.MouseButton1Click:Connect(function()
+        if not Active or moved then return end
+        Window:Minimize()
+    end))
+end
+
+-- ==================== FECHAR (X da GUI: 2 confirmações) ====================
+local origDialog = Window.Dialog
+local CloseDialogOpen = false
+
+local function AskDeleteHub()
+    if not Active or ShuttingDown or not Window or CloseDialogOpen then return end
+    CloseDialogOpen = true
+
+    origDialog(Window, {
+        Title = T("dlg1_t"),
+        Content = T("dlg1_c"),
+        Buttons = {
+            { Title = T("dlg_no"), Callback = function() CloseDialogOpen = false end },
+            { Title = T("dlg_yes"), Callback = function()
+                task.delay(0.3, function()
+                    if not Active or ShuttingDown then return end
+                    origDialog(Window, {
+                        Title = T("dlg2_t"),
+                        Content = T("dlg2_c"),
+                        Buttons = {
+                            { Title = T("dlg_no"), Callback = function() CloseDialogOpen = false end },
+                            { Title = T("dlg_yes2"), Callback = function()
+                                CloseDialogOpen = false
+                                ShutdownEverything()
+                            end }
+                        }
+                    })
+                end)
+            end }
+        }
+    })
+end
+
+Window.OnClose = AskDeleteHub
+
+-- ==================== ABAS ====================
+local InfoTab = Window:AddTab("tab_info")
+local Main = Window:AddTab("tab_main")
+local ESPTab = Window:AddTab("tab_esp")
+local MiscTab = Window:AddTab("tab_misc")
+local ConfigTab = Window:AddTab("tab_config")
+local ThemesTab = Window:AddTab("tab_themes")
+
+local Toggles = {}
+local Dropdowns = {}
+local OutlineSlider = nil
+
+local function AddSetting(tab, key, titleKey, descKey, onChange)
+    Toggles[key] = tab:AddToggle("T_" .. key, {
+        Title = T(titleKey),
+        Description = T(descKey),
+        Default = Settings[key],
+        Callback = function(v)
+            if not Active then return end
+            Settings[key] = v
+            SaveConfig()
+            if onChange then onChange(v) end
+        end
+    })
+end
+
+-- ==================== TROCA DE IDIOMA ====================
+local function Retranslate()
+    for _, d in ipairs(Window.Root:GetDescendants()) do
+        if d:IsA("TextLabel") or d:IsA("TextButton") then
+            local key = RevMap[d.Text]
+            if key then d.Text = T(key) end
+        end
+    end
+    for _, tab in ipairs(Window.tabs) do tab.Nav.Text = T(tab.Key) end
 end
 
 local LangBars = {}
@@ -1869,13 +1941,13 @@ BuildTeleportUI(Main)
 
 -- ==================== ESP ====================
 local ESPGui = Instance.new("ScreenGui")
+OnShutdown(function() ESPGui:Destroy() end)
 ESPGui.Name = "DaphneESP"
 ESPGui.ResetOnSpawn = false
 ESPGui.IgnoreGuiInset = true
 ESPGui.DisplayOrder = 5
 ESPGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-pcall(function() ESPGui.Parent = CoreGui end)
-if not ESPGui.Parent then ESPGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+Mount(ESPGui)
 
 local Entries = {}
 local ESPConn = nil
@@ -2159,7 +2231,6 @@ Track(Players.PlayerRemoving:Connect(RemoveEntry))
 OnShutdown(function()
     if ESPConn then ESPConn:Disconnect(); ESPConn = nil end
     for plr in pairs(Entries) do RemoveEntry(plr) end
-    pcall(function() ESPGui:Destroy() end)
 end)
 
 ESPTab:AddSection(T("tab_esp"))
@@ -2180,7 +2251,7 @@ Dropdowns.ESPDistUnit = ESPTab:AddDropdown("ESPDistUnit", {
 AddSetting(ESPTab, "ESPArrow", "esp_arrow_t", "esp_arrow_d", OnESPToggle)
 AddSetting(ESPTab, "ESPOutline", "esp_out_t", "esp_out_d", OnESPToggle)
 
--- Slider próprio (o slider do Fluent com descrição estava quebrando o layout e criando a caixa gigante)
+-- Controle da espessura do contorno
 local function BuildOutlineSlider(tab)
     local container = tab.Container
     if typeof(container) ~= "Instance" then return false end
@@ -2446,7 +2517,6 @@ AddSetting(MiscTab, "AntiSit", "antisit_t", "antisit_d", SetAntiSit)
 AddSetting(MiscTab, "AutoRejoin", "rejoin_t", "rejoin_d", nil)
 
 -- ==================== TEMAS ====================
-local ThemeToken = 0
 local ThemeBars = {}
 
 local function SetBarSelected(name)
@@ -2466,45 +2536,52 @@ local function SetBarImages(name, wall, btn)
     if btn then b.ball.Image = btn end
 end
 
-local function ApplyTheme(Value)
-    if not Active or Value == CurrentThemeName then return end
-    local selectedData = ActiveThemes[Value]
-    if not selectedData then return end
+local Loading = {}
+local function UpdateImages(name, wall, btn)
+    if not Active then return end
+    SetBarImages(name, wall, btn)
+    if name ~= CurrentThemeName then return end
+    Window.Wallpaper.Image = wall or ""
+    MinimizerBtnObj.Image = btn or ""
+    MinimizerBtnObj.BackgroundTransparency = btn and 1 or 0
+    MinimizerBtnObj.Initial.Visible = not btn
+end
 
-    ThemeToken += 1
-    local token = ThemeToken
+local function FetchTheme(name)
+    if not Active or Loading[name] then return end
+    local data = ActiveThemes[name]
+    Loading[name] = true
+    local success, wall, btn = pcall(LoadThemeImages, data)
+    Loading[name] = nil
+    if not Active then return end
+    if not success then
+        warn("[daphne hub] Tema", name, wall)
+        wall, btn = nil, nil
+    end
+    UpdateImages(name, wall, btn)
+    if not (wall and btn) and name == CurrentThemeName then
+        Notify({ Title = T("n_partial_t"), Content = T("n_partial_c", name), Duration = 5 })
+    end
+end
 
-    task.spawn(function()
-        local newWall, newButton = LoadThemeImages(selectedData)
-
-        if not Active or token ~= ThemeToken then return end
-        SetBarImages(Value, newWall, newButton)
-
-        CurrentThemeName = Value
-        CurrentTheme = selectedData
-        Config.theme = Value
+local function ApplyTheme(name)
+    if not Active then return end
+    local data = ActiveThemes[name]
+    if not data then return end
+    local changed = CurrentThemeName ~= name
+    CurrentThemeName, CurrentTheme, Config.theme = name, data, name
+    Window:RefreshTheme()
+    SetBarSelected(name)
+    if UIRefreshers.tpColor then UIRefreshers.tpColor() end
+    MinimizerOutline.Color = data.BorderColor
+    local wall, btn = ImageCache[data.WallpaperFile], ImageCache[data.ButtonFile]
+    UpdateImages(name, wall, btn)
+    if not (wall and btn) then task.spawn(FetchTheme, name) end
+    if changed then
         SaveConfig()
-        SetBarSelected(Value)
-        if UIRefreshers.tpColor then pcall(UIRefreshers.tpColor) end
-
-        if MinimizerOutline then MinimizerOutline.Color = selectedData.BorderColor end
-        if MinimizerBtnObj and newButton then MinimizerBtnObj.Image = newButton end
-
-        pcall(function() Fluent:SetTheme(RegisterTheme(Value, newWall)) end)
-
-        local wallOk = newWall and ApplyWallpaper(newWall)
-
-        if newWall and newButton and wallOk then
-            local quote = (not IsSpecial) and RandomQuote(Value) or nil
-            Notify({
-                Title = quote and Value or T("n_theme_t"),
-                Content = quote or T("n_theme_c", Value),
-                Duration = 4
-            })
-        else
-            Notify({ Title = T("n_partial_t"), Content = T("n_partial_c", Value), Duration = 5 })
-        end
-    end)
+        local quote = (not IsSpecial) and RandomQuote(name) or nil
+        Notify({Title = quote and name or T("n_theme_t"), Content = quote or T("n_theme_c", name), Duration = 4})
+    end
 end
 
 local function BuildThemeBars(tab)
@@ -2601,6 +2678,7 @@ local function BuildThemeBars(tab)
         end
     end
     local function RefreshBarVisuals()
+        if not Active then return end
         for n, b in pairs(ThemeBars) do
             local d = ActiveThemes[n]
             reapply(b.wall, ImageCache[d.WallpaperFile])
@@ -2664,26 +2742,18 @@ if not BuildLangBars(ConfigTab) then
     end
 end
 
-pcall(function() Window:SelectTab(1) end)
+Window:RefreshTheme()
 
--- ==================== PRÉ-CARREGAMENTO (um tema por vez, sem travar) ====================
-task.spawn(function()
+-- A janela já está pronta. Falhas de rede afetam apenas a decoração.
+task.defer(function()
+    if not Active then return end
+    local first = CurrentThemeName
+    FetchTheme(first)
     for _, name in ipairs(ActiveOrder) do
         if not Active then return end
-        local data = ActiveThemes[name]
-        if data then
-            for attempt = 1, 3 do
-                local w, b = LoadThemeImages(data)
-                SetBarImages(name, w, b)
-                if w and b then
-                    local list = { w }
-                    if b ~= w then table.insert(list, b) end
-                    pcall(function() ContentProvider:PreloadAsync(list) end)
-                    break
-                end
-                task.wait(1)
-            end
-            task.wait() -- cede o frame entre temas
+        if name ~= first then
+            FetchTheme(name)
+            task.wait()
         end
     end
 end)
@@ -2706,6 +2776,7 @@ end
 end)
 
 if not ok then
+    if cleanupOnError then pcall(cleanupOnError) end
     genv._DaphneHubLoaded = false
     warn("[daphne hub] ERRO:", err)
     pcall(function()
