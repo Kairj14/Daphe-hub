@@ -402,6 +402,7 @@ local Strings = {
         tab_info = "Information", tab_main = "Main", tab_esp = "ESP", tab_misc = "Misc",
         tab_config = "Settings", tab_themes = "Themes",
         sec_move = "Movement", sec_tp = "Teleport to player",
+        parkour_miss = "No surface under the cursor. Aim at a visible platform.",
         parkour_t = "Get Parkour tool",
         parkour_d = "Tap the ground or a platform to move. Unequip to stop.",
         parkour_ready = "Equipped. Click or tap a destination.",
@@ -449,6 +450,7 @@ local Strings = {
         tab_info = "Informações", tab_main = "Principal", tab_esp = "ESP", tab_misc = "Diversos",
         tab_config = "Configurações", tab_themes = "Temas",
         sec_move = "Movimento", sec_tp = "Teleportar até jogador",
+        parkour_miss = "O toque não atingiu uma superfície. Toque numa plataforma visível.",
         parkour_t = "Pegar ferramenta de parkour",
         parkour_d = "Toque no chão ou numa plataforma para ir até lá. Desequipe para parar.",
         parkour_ready = "Ferramenta equipada. Clique ou toque no destino.",
@@ -496,6 +498,7 @@ local Strings = {
         tab_info = "Información", tab_main = "Principal", tab_esp = "ESP", tab_misc = "Varios",
         tab_config = "Ajustes", tab_themes = "Temas",
         sec_move = "Movimiento", sec_tp = "Teletransportar a un jugador",
+        parkour_miss = "No se detectó una superficie. Toca una plataforma visible.",
         parkour_t = "Obtener herramienta de parkour",
         parkour_d = "Toca el suelo o una plataforma para ir allí. Desequípala para parar.",
         parkour_ready = "Herramienta equipada. Haz clic o toca el destino.",
@@ -543,6 +546,7 @@ local Strings = {
         tab_info = "Информация", tab_main = "Главная", tab_esp = "ESP", tab_misc = "Разное",
         tab_config = "Настройки", tab_themes = "Темы",
         sec_move = "Движение", sec_tp = "Телепорт к игроку",
+        parkour_miss = "Поверхность не найдена. Нажмите на видимую платформу.",
         parkour_t = "Получить инструмент паркура",
         parkour_d = "Нажмите на землю или платформу, чтобы идти туда. Уберите инструмент для остановки.",
         parkour_ready = "Инструмент экипирован. Нажмите на цель.",
@@ -1937,7 +1941,8 @@ local function SetupParkour()
     local function platformRoute(job)
         local hum, root, goal = job.hum, job.root, job.goal
         local offset = goal - root.Position
-        if offset.Magnitude > 140 then return end
+        -- Mantém o limite de consultas e permite sequências longas de saltos.
+        if offset.Magnitude > 480 then return end
         local floor = workspace:Raycast(root.Position, -UP * (job.feet + 1.5), job.params)
         if not floor then return end
         local start, finish = floor.Instance, job.surface
@@ -2159,7 +2164,7 @@ local function SetupParkour()
     local function plan(job)
         clearPath(job)
         job.steps, job.index, job.replan, job.planning = nil, 1, false, true
-        job.elapsed, job.stalled, job.best, job.air = 0, 0, math.huge, nil
+        job.elapsed, job.stalled, job.best, job.air, job.settled = 0, 0, math.huge, nil, 0
         job.hum:Move(ZERO, false)
         task.defer(function()
             local ok, steps = pcall(compute, job)
@@ -2196,16 +2201,23 @@ local function SetupParkour()
         local feet = root.Position - UP*job.feet
         local delta = step.Position - feet
         local direction = flat(delta)
-        local tolerance = step.launch and 0.12 or 0.78
         local final = job.index == #job.steps
-        if direction.Magnitude <= tolerance and math.abs(delta.Y) <= 1.55
+        local tolerance = (step.launch or final) and 0.12 or 0.78
+        if direction.Magnitude <= tolerance and math.abs(delta.Y) <= (final and 0.8 or 1.55)
             and (grounded or not (step.turns or step.launch or final)) then
-            if final then stop(); return end
+            if final then
+                -- Confirma a chegada após frear para corrigir a inércia dos últimos passos.
+                hum:Move(ZERO, false)
+                job.settled = (job.settled or 0) + dt
+                if job.settled >= 0.08 then stop() end
+                return
+            end
             job.index += 1
             job.best, job.stalled, job.air = math.huge, 0, nil
             if step.launch then hum:Move(ZERO, false) end
             return
         end
+        job.settled = 0
         if step.jump and grounded and not job.air then
             hum.Jump = true
             job.air, job.turn, job.cleared = 0, 1, false
@@ -2229,8 +2241,39 @@ local function SetupParkour()
         else
             job.stalled += dt
         end
-        local scale = math.max(direction.Magnitude, hum.WalkSpeed * dt, step.launch and 0.85 or 0.1)
+        local brake = final and hum.WalkSpeed * 0.075 or (step.launch and 0.85 or 0.1)
+        local scale = math.max(direction.Magnitude, hum.WalkSpeed * dt, brake, 0.1)
         hum:Move(direction / scale, false)
+    end
+
+    -- TouchTap e InputObject.Position já usam o mesmo espaço de tela da GUI.
+    -- A câmera aplica a margem da barra superior exatamente uma vez.
+    local function pickSurface(cam, point, params)
+        local ray = cam:ScreenPointToRay(point.X, point.Y)
+        local hit = workspace:Raycast(ray.Origin, ray.Direction * 3000, params)
+        if not hit then return nil, "parkour_miss" end
+        if hit.Normal.Y >= 0.55 then return hit end
+
+        -- Se o toque acertou a lateral ou a face de baixo, testa o topo da
+        -- própria peça. Não transfere o clique para uma plataforma vizinha.
+        local part = hit.Instance
+        if part == workspace.Terrain or not part:IsA("BasePart") then
+            return nil, "parkour_surface"
+        end
+        local cf, size = part.CFrame, part.Size
+        local top = cf.Position.Y + 0.5 * (math.abs(cf.RightVector.Y) * size.X
+            + math.abs(cf.UpVector.Y) * size.Y + math.abs(cf.LookVector.Y) * size.Z)
+        local probe = hit.Position
+        local lateral = flat(hit.Normal)
+        if lateral.Magnitude > 0.05 then
+            probe -= lateral.Unit * math.min(0.35, size.X * 0.2, size.Z * 0.2)
+        end
+        local start = Vector3.new(probe.X, top + 0.25, probe.Z)
+        local surface = workspace:Raycast(start, -UP * (top - probe.Y + 0.5), params)
+        if not surface or surface.Instance ~= part or surface.Normal.Y < 0.55 then
+            return nil, "parkour_surface"
+        end
+        return surface
     end
 
     local function target(point)
@@ -2239,7 +2282,6 @@ local function SetupParkour()
         -- O fundo da janela pode deixar passar cliques mesmo sem um botão.
         if Window.Root.Visible then
             local origin, size = Window.Root.AbsolutePosition, Window.Root.AbsoluteSize
-            if not Window.Wind then origin += GuiService:GetGuiInset() end
             if point.X >= origin.X and point.X <= origin.X + size.X
                 and point.Y >= origin.Y and point.Y <= origin.Y + size.Y then return end
         end
@@ -2250,21 +2292,10 @@ local function SetupParkour()
         params.FilterDescendantsInstances = {char}
         params.RespectCanCollide = true
         params.CollisionGroup = root.CollisionGroup
-        local ray = cam:ViewportPointToRay(point.X, point.Y)
-        local hit = workspace:Raycast(ray.Origin, ray.Direction * 2500, params)
-        if not hit then message("parkour_surface"); return end
-        local goal = hit.Position
-        if hit.Normal.Y < 0.55 then
-            -- Um clique visto de baixo seleciona o topo do bloco, não o teto.
-            local part = hit.Instance
-            if hit.Normal.Y > -0.99 or not part:IsA("Part") or part.Shape ~= Enum.PartType.Block
-                or part.CFrame.UpVector.Y < 0.999 then message("parkour_surface"); return end
-            local top = goal + UP * part.Size.Y
-            local surface = workspace:Raycast(top + UP * 0.3, -UP * 0.6, params)
-            if not surface or surface.Instance ~= part then message("parkour_surface"); return end
-            goal = surface.Position
-        end
         stop()
+        local hit, problem = pickSurface(cam, point, params)
+        if not hit then message(problem); return end
+        local goal = hit.Position
         local feet = hum.HipHeight + root.Size.Y / 2
         if hum.RigType == Enum.HumanoidRigType.R6 then
             local leg = char:FindFirstChild("Left Leg")
@@ -2272,10 +2303,11 @@ local function SetupParkour()
         end
         local marker = Instance.new("Part")
         marker.Name = "DaphneDestination"
-        marker.Shape, marker.Material = Enum.PartType.Ball, Enum.Material.Neon
+        marker.Shape, marker.Material = Enum.PartType.Cylinder, Enum.Material.Neon
         marker.Anchored, marker.CanCollide, marker.CanTouch, marker.CanQuery = true, false, false, false
-        marker.Size, marker.Color = Vector3.new(0.7, 0.7, 0.7), CurrentTheme.Accent
-        marker.Position = goal + UP*0.36
+        marker.Size, marker.Color = Vector3.new(0.04, 0.7, 0.7), CurrentTheme.Accent
+        local normal = hit.Normal
+        marker.CFrame = CFrame.fromMatrix(goal + normal*0.022, normal, Vector3.new(normal.Y,-normal.X,0).Unit)
         marker.Parent = workspace
         local job = {
             char=char, root=root, hum=hum, feet=feet, marker=marker,
