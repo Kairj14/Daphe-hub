@@ -402,6 +402,14 @@ local Strings = {
         tab_info = "Information", tab_main = "Main", tab_esp = "ESP", tab_misc = "Misc",
         tab_config = "Settings", tab_themes = "Themes",
         sec_move = "Movement", sec_tp = "Teleport to player",
+        parkour_t = "Get Parkour tool",
+        parkour_d = "Tap the ground or a platform to move. Unequip to stop.",
+        parkour_ready = "Equipped. Click or tap a destination.",
+        parkour_surface = "Choose a walkable surface.",
+        parkour_none = "No reachable route found. Try a closer platform.",
+        parkour_wait = "Wait for your character to spawn.",
+        tp_search = "Search name or @username",
+        tp_no_match = "No matching players",
         noclip_t = "Noclip", noclip_d = "Walk through walls and objects.",
         camnoclip_t = "Cam Noclip", camnoclip_d = "The camera passes through walls instead of zooming in.",
         tp_select = "Select a player", tp_button = "Teleport", tp_none = "No other players",
@@ -441,6 +449,14 @@ local Strings = {
         tab_info = "Informações", tab_main = "Principal", tab_esp = "ESP", tab_misc = "Diversos",
         tab_config = "Configurações", tab_themes = "Temas",
         sec_move = "Movimento", sec_tp = "Teleportar até jogador",
+        parkour_t = "Pegar ferramenta de parkour",
+        parkour_d = "Toque no chão ou numa plataforma para ir até lá. Desequipe para parar.",
+        parkour_ready = "Ferramenta equipada. Clique ou toque no destino.",
+        parkour_surface = "Escolha uma superfície onde dê para pisar.",
+        parkour_none = "Não encontrei um caminho. Tente uma plataforma mais próxima.",
+        parkour_wait = "Aguarde seu personagem aparecer.",
+        tp_search = "Buscar nome ou @usuário",
+        tp_no_match = "Nenhum jogador encontrado",
         noclip_t = "Noclip", noclip_d = "Atravesse paredes e objetos.",
         camnoclip_t = "Cam Noclip", camnoclip_d = "A câmera atravessa as paredes em vez de aproximar.",
         tp_select = "Selecione um jogador", tp_button = "Teleportar", tp_none = "Nenhum outro jogador",
@@ -480,6 +496,14 @@ local Strings = {
         tab_info = "Información", tab_main = "Principal", tab_esp = "ESP", tab_misc = "Varios",
         tab_config = "Ajustes", tab_themes = "Temas",
         sec_move = "Movimiento", sec_tp = "Teletransportar a un jugador",
+        parkour_t = "Obtener herramienta de parkour",
+        parkour_d = "Toca el suelo o una plataforma para ir allí. Desequípala para parar.",
+        parkour_ready = "Herramienta equipada. Haz clic o toca el destino.",
+        parkour_surface = "Elige una superficie donde puedas pisar.",
+        parkour_none = "No se encontró una ruta. Prueba una plataforma más cercana.",
+        parkour_wait = "Espera a que aparezca tu personaje.",
+        tp_search = "Buscar nombre o @usuario",
+        tp_no_match = "Sin coincidencias",
         noclip_t = "Noclip", noclip_d = "Atraviesa paredes y objetos.",
         camnoclip_t = "Cam Noclip", camnoclip_d = "La cámara atraviesa las paredes en lugar de acercarse.",
         tp_select = "Selecciona un jugador", tp_button = "Teletransportar", tp_none = "No hay otros jugadores",
@@ -519,6 +543,14 @@ local Strings = {
         tab_info = "Информация", tab_main = "Главная", tab_esp = "ESP", tab_misc = "Разное",
         tab_config = "Настройки", tab_themes = "Темы",
         sec_move = "Движение", sec_tp = "Телепорт к игроку",
+        parkour_t = "Получить инструмент паркура",
+        parkour_d = "Нажмите на землю или платформу, чтобы идти туда. Уберите инструмент для остановки.",
+        parkour_ready = "Инструмент экипирован. Нажмите на цель.",
+        parkour_surface = "Выберите поверхность, на которой можно стоять.",
+        parkour_none = "Путь не найден. Выберите платформу поближе.",
+        parkour_wait = "Дождитесь появления персонажа.",
+        tp_search = "Имя или @пользователь",
+        tp_no_match = "Игроки не найдены",
         noclip_t = "Noclip", noclip_d = "Проходите сквозь стены и объекты.",
         camnoclip_t = "Cam Noclip", camnoclip_d = "Камера проходит сквозь стены, а не приближается.",
         tp_select = "Выберите игрока", tp_button = "Телепорт", tp_none = "Других игроков нет",
@@ -1872,204 +1904,673 @@ Main:AddSection(T("sec_move"))
 AddSetting(Main, "Noclip", "noclip_t", "noclip_d", SetNoclip)
 AddSetting(Main, "CamNoclip", "camnoclip_t", "camnoclip_d", SetCamNoclip)
 
--- ==================== MAIN: TELEPORTE ATÉ JOGADOR ====================
-local TP = { selected = nil }
-local ROW_H = 38
+-- ==================== PRINCIPAL: PARKOUR POR CLIQUE ====================
+local function SetupParkour()
+    local pathfinder = game:GetService("PathfindingService")
+    local binding = "DaphneParkour_" .. LocalPlayer.UserId
+    local tool, current, enabled
+    local UP, ZERO = Vector3.new(0, 1, 0), Vector3.zero
+    local function flat(v) return Vector3.new(v.X, 0, v.Z) end
 
-local function TPButtonColor()
-    local a = CurrentTheme and CurrentTheme.Accent or Color3.fromRGB(150, 90, 230)
-    return Shade(a, 0.35)
+    local function message(key)
+        if Active then Notify({Title = "Parkour", Content = T(key), Duration = 3}) end
+    end
+
+    local function clearPath(job)
+        if job.blocked then job.blocked:Disconnect(); job.blocked = nil end
+        if job.path then job.path:Destroy(); job.path = nil end
+    end
+
+    local function stop()
+        local job = current
+        if not job then return end
+        current = nil
+        RunService:UnbindFromRenderStep(binding)
+        clearPath(job)
+        job.death:Disconnect()
+        job.marker:Destroy()
+        if job.hum.Parent and job.hum.Health > 0 then job.hum:Move(ZERO, false) end
+    end
+
+    -- A malha do Roblox nem sempre liga as plataformas de um obby.
+    -- Procura apoios locais e testa o volume do avatar ao longo de cada arco.
+    local function platformRoute(job)
+        local hum, root, goal = job.hum, job.root, job.goal
+        local offset = goal - root.Position
+        if offset.Magnitude > 140 then return end
+        local floor = workspace:Raycast(root.Position, -UP * (job.feet + 1.5), job.params)
+        if not floor then return end
+        local start, finish = floor.Instance, job.surface
+        local function usable(p)
+            return p:IsA("Part") and p.Shape == Enum.PartType.Block and p.Anchored and p.CanCollide
+                and p.CFrame.UpVector.Y > 0.999 and math.min(p.Size.X, p.Size.Z) >= 1.8
+        end
+        if not (usable(start) and usable(finish)) then return end
+
+        local g, speed = workspace.Gravity, hum.WalkSpeed
+        if g <= 0 or speed <= 0 or not hum:GetStateEnabled(Enum.HumanoidStateType.Jumping) then return end
+        local power = hum.UseJumpPower and hum.JumpPower or math.sqrt(2 * g * hum.JumpHeight)
+        if power <= 0 then return end
+        local radius = job.width * 0.4
+        local volume = Vector3.new(radius * 2, job.height - 0.45, radius * 2)
+        local center = UP * (volume.Y / 2 + 0.24)
+        local casts = 0
+        local function obstacle(a, b)
+            if (b-a).Magnitude < 0.04 then return nil end
+            casts += 1
+            if casts % 90 == 0 then
+                task.wait()
+                if current ~= job then error("cancelled") end
+            end
+            return workspace:Blockcast(CFrame.new(a + center), volume, b-a, job.params)
+        end
+        local function edge(part, target, inset)
+            local v = part.CFrame:PointToObjectSpace(target)
+            local half = part.Size * 0.5
+            local x, z = math.max(0, half.X-inset), math.max(0, half.Z-inset)
+            return part.CFrame:PointToWorldSpace(Vector3.new(
+                math.clamp(v.X,-x,x), half.Y, math.clamp(v.Z,-z,z)))
+        end
+
+        -- Tempos de subida e descida para a altura do próximo apoio.
+        -- Em saltos verticais curtos, só avança sobre a borda após ganhar altura.
+        local function arc(launch, landing, turns)
+            local rise = landing.Y - launch.Y
+            local disc = power*power - 2*g*rise
+            if disc <= 0 or rise < -12 then return end
+            local duration = (power + math.sqrt(disc)) / g
+            local route = table.clone(turns)
+            table.insert(route, landing)
+            local length, prev = 0, launch
+            for _, corner in ipairs(route) do
+                length += flat(corner-prev).Magnitude
+                prev = corner
+            end
+            local rate = speed * (#turns > 0 and 0.86 or 0.93)
+            if length < 0.4 or length > rate * duration then return end
+            local delay = 0
+            if rise > 0.7 and #turns == 0 then
+                local ascent = (power - math.sqrt(disc)) / g
+                delay = math.max(0, ascent - math.max(0, length-2*radius-0.55)/rate)
+                if delay + length/rate > duration then return end
+            end
+            local cursor, previous, segment = launch, launch, 1
+            for i = 1, 12 do
+                local t = duration * i / 12
+                local travel = rate * (math.max(0,t-delay) - math.max(0,t-duration/12-delay))
+                while travel > 0 and segment <= #route do
+                    local v = flat(route[segment]-cursor)
+                    if v.Magnitude <= travel then
+                        cursor += v
+                        travel -= v.Magnitude
+                        segment += 1
+                    else
+                        cursor += v.Unit * travel
+                        travel = 0
+                    end
+                end
+                local point = cursor + UP * (power*t - g*t*t/2)
+                if obstacle(previous, point) then return end
+                previous = point
+            end
+            return {Position = landing, jump = true, turns = turns, delay = delay}
+        end
+
+        local function connect(node, p)
+            local source = node.part
+            local function attempt(a, b, turns)
+                if (flat(b-a)).Magnitude > speed * (2*power/g + 0.5) then return end
+                if obstacle(node.pos, a) or (p == finish and obstacle(b, goal)) then return end
+                local jump = arc(a, b, turns)
+                if jump then return {prev=node, part=p, pos=b, launch=a, jump=jump} end
+            end
+            local b = edge(p, node.pos, radius + 0.5)
+            local a = edge(source, b, 0.78)
+            b = edge(p, a, radius + 0.5)
+            if b.Y - a.Y >= power*power/(2*g) or a.Y-b.Y > 12 then return end
+            if flat(b-a).Magnitude > speed * (2*power/g + 0.55) then return end
+            if source ~= p then
+                local direct = attempt(a, b, {})
+                if direct then return direct end
+            elseif not obstacle(node.pos, goal) then
+                return {prev=node, part=p, pos=goal}
+            end
+
+            -- Sair de baixo de uma plataforma sobreposta antes de saltar de volta.
+            if b.Y > a.Y + 0.7 then
+                for _, axis in ipairs({p.CFrame.RightVector, p.CFrame.LookVector}) do
+                    for _, sign in ipairs({-1,1}) do
+                        local side = axis * sign
+                        local lip = edge(p, node.pos + side * (p.Size.Magnitude + 150), 0)
+                        local takeoff = edge(source, lip + side * (radius + 0.55), 0.55)
+                        local land = edge(p, takeoff, radius + 0.5)
+                        if (takeoff-lip):Dot(side) > radius + 0.1 then
+                            local climb = attempt(takeoff, land, {})
+                            if climb then return climb end
+                        end
+                    end
+                end
+            end
+
+            -- Contorno: passa por fora dos dois cantos da parede no mesmo pulo.
+            local wallHit = obstacle(node.pos, p == finish and goal or b)
+            local wall = wallHit and wallHit.Instance
+            if not wall or wall == source or wall == p or not wall:IsA("BasePart")
+                or not wall.Anchored or wall.CFrame.UpVector.Y < 0.999 then return end
+            local cf = wall.CFrame
+            local origin = cf:PointToObjectSpace(node.pos)
+            local target = cf:PointToObjectSpace(p == finish and goal or b)
+            for _, alongX in ipairs({true,false}) do
+                local near = alongX and origin.X or origin.Z
+                local far = alongX and target.X or target.Z
+                if near * far < 0 then
+                    local depth = (alongX and wall.Size.X or wall.Size.Z)/2 + radius + 0.22
+                    local width = (alongX and wall.Size.Z or wall.Size.X)/2 + radius + 0.36
+                    local function corner(d, w)
+                        return cf:PointToWorldSpace(alongX and Vector3.new(d,0,w) or Vector3.new(w,0,d))
+                    end
+                    for _, sign in ipairs({-1,1}) do
+                        local entry = corner(math.sign(near)*depth, sign*width)
+                        local exit = corner(math.sign(far)*depth, sign*width)
+                        local wrap = attempt(edge(source,entry,0.6), edge(p,exit,0.78), {entry,exit})
+                        if wrap then return wrap end
+                    end
+                end
+            end
+        end
+
+        local query = OverlapParams.new()
+        query.FilterType = Enum.RaycastFilterType.Exclude
+        query.FilterDescendantsInstances = {job.char}
+        query.CollisionGroup = job.params.CollisionGroup
+        query.RespectCanCollide, query.MaxParts = true, 80
+        local size = Vector3.new(math.abs(offset.X)+28, math.abs(offset.Y)+22, math.abs(offset.Z)+28)
+        local parts = {finish}
+        for _, p in ipairs(workspace:GetPartBoundsInBox(CFrame.new(root.Position + offset/2), size, query)) do
+            if p ~= start and p ~= finish and usable(p) then table.insert(parts, p) end
+        end
+        local queue = {{part = start, pos = floor.Position}}
+        local seen, index = {}, 1
+        while index <= #queue and casts < 1800 and current == job do
+            local node = queue[index]
+            for _, p in ipairs(parts) do
+                if casts >= 1800 then return end
+                if not seen[p] then
+                    local nextNode = connect(node, p)
+                    if nextNode then
+                        if p == finish then
+                            local steps = {{Position = goal}}
+                            while nextNode and nextNode.jump do
+                                table.insert(steps, 1, nextNode.jump)
+                                table.insert(steps, 1, {Position = nextNode.launch, launch = true})
+                                nextNode = nextNode.prev
+                            end
+                            return steps
+                        end
+                        seen[p] = true
+                        table.insert(queue, nextNode)
+                    end
+                end
+            end
+            index += 1
+        end
+    end
+
+    local function compute(job)
+        if current ~= job then return end
+        -- Se a malha falhou durante o salto, tente outra geometria na próxima tentativa.
+        if job.retryGeometry then
+            local route = platformRoute(job)
+            if route or current ~= job then return route end
+        end
+        local path = pathfinder:CreatePath({
+            AgentRadius = math.ceil(job.width/2), AgentHeight = math.ceil(job.height),
+            AgentCanJump = job.hum:GetStateEnabled(Enum.HumanoidStateType.Jumping),
+            AgentCanClimb = true, WaypointSpacing = 3,
+        })
+        job.path = path
+        local ok = pcall(function() path:ComputeAsync(job.root.Position, job.goal + UP*0.5) end)
+        if current ~= job then return end
+        if ok and path.Status == Enum.PathStatus.Success then
+            local points = path:GetWaypoints()
+            local last = points[#points]
+            if last and (last.Position-job.goal).Magnitude < 3 then
+                local steps = {}
+                for i = 2, #points do
+                    local pt = points[i]
+                    table.insert(steps, {Position=pt.Position, jump=pt.Action==Enum.PathWaypointAction.Jump})
+                end
+                table.insert(steps, {Position=job.goal})
+                job.blocked = path.Blocked:Connect(function(i)
+                    if job.path == path and i >= job.index+1 then job.replan = true end
+                end)
+                return steps
+            end
+        end
+        clearPath(job)
+        if not job.retryGeometry then return platformRoute(job) end
+    end
+
+    local function fail()
+        stop()
+        message("parkour_none")
+    end
+
+    local function plan(job)
+        clearPath(job)
+        job.steps, job.index, job.replan, job.planning = nil, 1, false, true
+        job.elapsed, job.stalled, job.best, job.air = 0, 0, math.huge, nil
+        job.hum:Move(ZERO, false)
+        task.defer(function()
+            local ok, steps = pcall(compute, job)
+            if current ~= job then return end
+            if not ok then warn("[daphne hub] Parkour", steps) end
+            if not ok or not steps then fail(); return end
+            job.steps, job.planning = steps, false
+        end)
+    end
+
+    -- Direção a cada quadro, após os controles normais. Mantém a física do jogo.
+    local function move(dt)
+        local job = current
+        if not job then return end
+        local hum, root = job.hum, job.root
+        if not Active or not tool or tool.Parent ~= job.char or job.char ~= LocalPlayer.Character
+            or not root.Parent or not hum.Parent or hum.Health <= 0 or hum.Sit then stop(); return end
+        local grounded = hum.FloorMaterial ~= Enum.Material.Air
+        job.elapsed += dt
+        if job.planning or not job.steps then
+            if job.elapsed > 8 then fail()
+            elseif not job.planning and grounded then plan(job) end
+            return
+        end
+        if (job.replan or job.stalled > 1.6) and grounded then
+            if job.retries >= 3 then fail(); return end
+            job.retries += 1
+            job.retryGeometry = not job.replan and job.retries % 2 == 1
+            plan(job)
+            return
+        end
+        if job.stalled > 4 then fail(); return end
+        local step = job.steps[job.index]
+        local feet = root.Position - UP*job.feet
+        local delta = step.Position - feet
+        local direction = flat(delta)
+        local tolerance = step.launch and 0.12 or 0.78
+        local final = job.index == #job.steps
+        if direction.Magnitude <= tolerance and math.abs(delta.Y) <= 1.55
+            and (grounded or not (step.turns or step.launch or final)) then
+            if final then stop(); return end
+            job.index += 1
+            job.best, job.stalled, job.air = math.huge, 0, nil
+            if step.launch then hum:Move(ZERO, false) end
+            return
+        end
+        if step.jump and grounded and not job.air then
+            hum.Jump = true
+            job.air, job.turn, job.cleared = 0, 1, false
+        end
+        if step.turns and job.air then
+            if not job.cleared and step.delay > 0 and (job.air < step.delay or delta.Y > 0.12) then
+                direction = ZERO
+            else
+                job.cleared = true
+                local corner = step.turns[job.turn]
+                while corner and flat(corner-feet).Magnitude < 0.32 do
+                    job.turn += 1
+                    corner = step.turns[job.turn]
+                end
+                if corner then direction = flat(corner-feet) end
+            end
+            job.air += dt
+        end
+        if delta.Magnitude < job.best - 0.12 then
+            job.best, job.stalled = delta.Magnitude, 0
+        else
+            job.stalled += dt
+        end
+        local scale = math.max(direction.Magnitude, hum.WalkSpeed * dt, step.launch and 0.85 or 0.1)
+        hum:Move(direction / scale, false)
+    end
+
+    local function target(point)
+        local char, cam = LocalPlayer.Character, workspace.CurrentCamera
+        if not Active or not char or not cam or not tool or tool.Parent ~= char then return end
+        -- O fundo da janela pode deixar passar cliques mesmo sem um botão.
+        if Window.Root.Visible then
+            local origin, size = Window.Root.AbsolutePosition, Window.Root.AbsoluteSize
+            if not Window.Wind then origin += GuiService:GetGuiInset() end
+            if point.X >= origin.X and point.X <= origin.X + size.X
+                and point.Y >= origin.Y and point.Y <= origin.Y + size.Y then return end
+        end
+        local hum, root = char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("HumanoidRootPart")
+        if not root or not hum or hum.Health <= 0 then return end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {char}
+        params.RespectCanCollide = true
+        params.CollisionGroup = root.CollisionGroup
+        local ray = cam:ViewportPointToRay(point.X, point.Y)
+        local hit = workspace:Raycast(ray.Origin, ray.Direction * 2500, params)
+        if not hit then message("parkour_surface"); return end
+        local goal = hit.Position
+        if hit.Normal.Y < 0.55 then
+            -- Um clique visto de baixo seleciona o topo do bloco, não o teto.
+            local part = hit.Instance
+            if hit.Normal.Y > -0.99 or not part:IsA("Part") or part.Shape ~= Enum.PartType.Block
+                or part.CFrame.UpVector.Y < 0.999 then message("parkour_surface"); return end
+            local top = goal + UP * part.Size.Y
+            local surface = workspace:Raycast(top + UP * 0.3, -UP * 0.6, params)
+            if not surface or surface.Instance ~= part then message("parkour_surface"); return end
+            goal = surface.Position
+        end
+        stop()
+        local feet = hum.HipHeight + root.Size.Y / 2
+        if hum.RigType == Enum.HumanoidRigType.R6 then
+            local leg = char:FindFirstChild("Left Leg")
+            feet += leg and leg.Size.Y or 2
+        end
+        local marker = Instance.new("Part")
+        marker.Name = "DaphneDestination"
+        marker.Shape, marker.Material = Enum.PartType.Ball, Enum.Material.Neon
+        marker.Anchored, marker.CanCollide, marker.CanTouch, marker.CanQuery = true, false, false, false
+        marker.Size, marker.Color = Vector3.new(0.7, 0.7, 0.7), CurrentTheme.Accent
+        marker.Position = goal + UP*0.36
+        marker.Parent = workspace
+        local job = {
+            char=char, root=root, hum=hum, feet=feet, marker=marker,
+            width=math.max(1,root.Size.X), height=math.max(3,feet+root.Size.Y),
+            goal=goal, surface=hit.Instance, params=params, retries=0, elapsed=0,
+        }
+        current = job
+        job.death = hum.Died:Connect(function() if current == job then stop() end end)
+        RunService:BindToRenderStep(binding, Enum.RenderPriority.Input.Value + 1, move)
+    end
+
+    local function removeTool()
+        stop()
+        local old = tool
+        tool = nil
+        if old then old:Destroy() end
+    end
+
+    local function give(equip)
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local bag = LocalPlayer:FindFirstChildOfClass("Backpack")
+        if not Active or not hum or hum.Health <= 0 or not bag then
+            if equip then message("parkour_wait") end
+            return
+        end
+        if not tool or (tool.Parent ~= bag and tool.Parent ~= char) then
+            removeTool()
+            local item = Instance.new("Tool")
+            item.Name, item.ToolTip = "Parkour", T("parkour_d")
+            item.RequiresHandle, item.CanBeDropped, item.ManualActivationOnly = false, false, true
+            item.Unequipped:Connect(function() if tool == item then stop() end end)
+            item.Destroying:Connect(function() if tool == item then tool = nil; stop() end end)
+            tool = item
+            item.Parent = bag
+        end
+        if equip then
+            if tool.Parent ~= char then hum:EquipTool(tool) end
+            message("parkour_ready")
+        end
+    end
+
+    local function enable()
+        if not Active then return end
+        if not enabled then
+            enabled = true
+            Track(UserInputService.InputBegan:Connect(function(input, processed)
+                if processed or not tool or tool.Parent ~= LocalPlayer.Character then return end
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    target(input.Position)
+                elseif current and (input.KeyCode == Enum.KeyCode.W or input.KeyCode == Enum.KeyCode.A
+                    or input.KeyCode == Enum.KeyCode.S or input.KeyCode == Enum.KeyCode.D
+                    or input.KeyCode == Enum.KeyCode.Space) then
+                    stop()
+                end
+            end))
+            Track(UserInputService.TouchTap:Connect(function(points, processed)
+                if not processed and #points == 1 then target(points[1]) end
+            end))
+            Track(LocalPlayer.CharacterRemoving:Connect(removeTool))
+            Track(LocalPlayer.CharacterAdded:Connect(function(char)
+                char:WaitForChild("Humanoid", 10)
+                LocalPlayer:WaitForChild("Backpack", 10)
+                if Active and LocalPlayer.Character == char then give(false) end
+            end))
+        end
+        give(true)
+    end
+
+    OnShutdown(removeTool)
+    UIRefreshers.parkour = function() if tool then tool.ToolTip = T("parkour_d") end end
+    Main:AddButton({Title=T("parkour_t"), Description=T("parkour_d"), Callback=enable})
+    return stop
 end
+local StopParkour = SetupParkour()
 
+-- ==================== PRINCIPAL: TELEPORTE ATÉ JOGADOR ====================
 local function BuildTeleportUI(tab)
     local container = tab.Container
-    if typeof(container) ~= "Instance" then return false end
-
+    local selected, rows = nil, {}
     local header = MakeText(container, T("sec_tp"), 15, Enum.Font.GothamBold, COL_TEXT,
-        UDim2.new(), UDim2.new(1, 0, 0, 26))
+        UDim2.new(), UDim2.new(1,0,0,26))
     header.LayoutOrder = 100
 
     local row = Instance.new("Frame")
     row.BackgroundTransparency = 1
-    row.Size = UDim2.new(1, 0, 0, 42)
-    row.LayoutOrder = 101
-    row.Parent = container
+    row.Size, row.LayoutOrder, row.Parent = UDim2.new(1,0,0,48), 101, container
+    local selector, border = MakeCard(row, 1, 48)
+    selector.Size = UDim2.new(1,-115,1,0)
+    selector.BackgroundTransparency = 0.17
+    local function avatar(parent)
+        local image = Instance.new("ImageLabel")
+        image.Size = UDim2.fromOffset(32,32)
+        image.Position = UDim2.new(0,8,0.5,-16)
+        image.BackgroundColor3 = Color3.fromRGB(48,48,63)
+        image.BorderSizePixel = 0
+        image.Parent = parent
+        Corner(image, UDim.new(1,0))
+        return image
+    end
+    local function portrait(p)
+        return "rbxthumb://type=AvatarHeadShot&id=" .. p.UserId .. "&w=100&h=100"
+    end
+    local face = avatar(selector)
+    local caption = MakeText(selector, "", 13, Enum.Font.GothamMedium, COL_TEXT,
+        UDim2.fromOffset(12,0), UDim2.new(1,-42,1,0))
+    local account = MakeText(selector, "", 11, Enum.Font.Gotham, COL_SUB,
+        UDim2.fromOffset(48,24), UDim2.new(1,-76,0,17))
+    local arrow = Instance.new("Frame")
+    arrow.Size = UDim2.fromOffset(14,10)
+    arrow.Position = UDim2.new(1,-23,0.5,-5)
+    arrow.BackgroundTransparency, arrow.Parent = 1, selector
+    for _, sign in ipairs({-1,1}) do
+        local line = Instance.new("Frame")
+        line.BorderSizePixel = 0
+        line.BackgroundColor3 = COL_TEXT
+        line.Size = UDim2.fromOffset(9,2)
+        line.Position = UDim2.fromOffset(2 + 3*sign,4)
+        line.Rotation, line.Parent = -42*sign, arrow
+        Corner(line, UDim.new(1,0))
+    end
+    local pick = MakeTapOverlay(selector)
+    pick.Name = "SelectPlayer"
 
-    local selector = Instance.new("Frame")
-    selector.BackgroundColor3 = COL_CARD
-    selector.BackgroundTransparency = CARD_TRANSPARENCY
-    selector.BorderSizePixel = 0
-    selector.Size = UDim2.new(1, -112, 1, 0)
-    selector.Parent = row
-    Corner(selector, UDim.new(0, 8))
-    local selStroke = Instance.new("UIStroke")
-    selStroke.Color = COL_LINE
-    selStroke.Transparency = 0.55
-    selStroke.Parent = selector
+    local action = MakeCard(row, 2, 48)
+    action.Size, action.Position = UDim2.fromOffset(107,48), UDim2.new(1,-107,0,0)
+    local actionText = MakeText(action, "", 13, Enum.Font.GothamBold, COL_TEXT,
+        UDim2.fromOffset(3,0), UDim2.new(1,-6,1,0))
+    actionText.TextXAlignment = Enum.TextXAlignment.Center
+    local confirm = MakeTapOverlay(action)
+    confirm.Name = "ConfirmTeleport"
 
-    local selText = MakeText(selector, "", 14, Enum.Font.GothamMedium, COL_TEXT,
-        UDim2.fromOffset(12, 0), UDim2.new(1, -40, 1, 0))
-    local arrow = MakeText(selector, "▾", 16, Enum.Font.GothamBold, COL_SUB,
-        UDim2.new(1, -26, 0, 0), UDim2.fromOffset(20, 42))
-    arrow.TextXAlignment = Enum.TextXAlignment.Center
-    local selBtn = MakeTapOverlay(selector)
+    local panel = MakeCard(container, 102, 212)
+    panel.Name, panel.Visible, panel.BackgroundTransparency = "PlayerPicker", false, 0.08
+    local search = Instance.new("TextBox")
+    search.Name = "PlayerSearch"
+    search.BackgroundColor3 = Color3.fromRGB(45,45,59)
+    search.BorderSizePixel, search.ClearTextOnFocus = 0, false
+    search.Position, search.Size = UDim2.fromOffset(6,6), UDim2.new(1,-12,0,34)
+    search.Text, search.TextColor3, search.PlaceholderColor3 = "", COL_TEXT, COL_SUB
+    search.TextXAlignment = Enum.TextXAlignment.Left
+    search.Font, search.TextSize, search.Parent = Enum.Font.Gotham, 13, panel
+    Corner(search, UDim.new(0,7))
+    local inset = Instance.new("UIPadding")
+    inset.PaddingLeft, inset.PaddingRight, inset.Parent = UDim.new(0,10), UDim.new(0,48), search
+    local count = MakeText(panel,"",12,Enum.Font.GothamMedium,COL_SUB,
+        UDim2.new(1,-52,0,6), UDim2.fromOffset(36,34))
+    count.TextXAlignment = Enum.TextXAlignment.Right
+    count.ZIndex = 2
 
-    local tpFrame = Instance.new("Frame")
-    tpFrame.AnchorPoint = Vector2.new(1, 0)
-    tpFrame.Position = UDim2.new(1, 0, 0, 0)
-    tpFrame.Size = UDim2.fromOffset(104, 42)
-    tpFrame.BackgroundColor3 = TPButtonColor()
-    tpFrame.BackgroundTransparency = 0.15
-    tpFrame.BorderSizePixel = 0
-    tpFrame.Parent = row
-    Corner(tpFrame, UDim.new(0, 8))
-    local tpText = MakeText(tpFrame, "", 14, Enum.Font.GothamBold, Color3.new(1, 1, 1),
-        UDim2.fromOffset(4, 0), UDim2.new(1, -8, 1, 0))
-    tpText.TextXAlignment = Enum.TextXAlignment.Center
-    local tpBtn = MakeTapOverlay(tpFrame)
-
-    -- lista com rolagem própria (não "briga" com a rolagem da aba)
     local list = Instance.new("ScrollingFrame")
-    list.BackgroundColor3 = Color3.fromRGB(18, 18, 26)
-    list.BackgroundTransparency = 0.35
-    list.BorderSizePixel = 0
-    list.Size = UDim2.new(1, 0, 0, 160)
-    list.LayoutOrder = 102
-    list.Visible = false
-    list.Active = true
+    list.Name, list.BackgroundTransparency, list.BorderSizePixel = "PlayerResults", 1, 0
+    list.Position, list.Size = UDim2.fromOffset(6,46), UDim2.new(1,-12,1,-52)
     list.ScrollingDirection = Enum.ScrollingDirection.Y
     list.ElasticBehavior = Enum.ElasticBehavior.Never
-    list.ScrollBarThickness = 4
-    list.ScrollBarImageTransparency = 0.3
-    list.CanvasSize = UDim2.new()
-    list.AutomaticCanvasSize = Enum.AutomaticSize.None
-    list.Parent = container
-    Corner(list, UDim.new(0, 8))
-    local pad = Instance.new("UIPadding")
-    pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
-    pad.PaddingLeft = UDim.new(0, 4); pad.PaddingRight = UDim.new(0, 8)
-    pad.Parent = list
+    list.ScrollBarThickness, list.CanvasSize, list.Parent = 4, UDim2.new(), panel
     local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 4)
-    layout.SortOrder = Enum.SortOrder.LayoutOrder
-    layout.Parent = list
+    layout.SortOrder, layout.Padding, layout.Parent = Enum.SortOrder.LayoutOrder, UDim.new(0,4), list
+    local empty = MakeText(list, "", 13, Enum.Font.Gotham, COL_SUB, UDim2.new(), UDim2.new(1,0,0,44))
+    empty.TextXAlignment = Enum.TextXAlignment.Center
 
-    -- enquanto o dedo/mouse está na lista, só ela rola
-    Track(list.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.Touch
-        or input.UserInputType == Enum.UserInputType.MouseButton1 then
-            LockScroll(container, true)
-        end
-    end))
-    Track(UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.Touch
-        or input.UserInputType == Enum.UserInputType.MouseButton1 then
-            LockScroll(container, false)
-        end
-    end))
-    Track(list.MouseEnter:Connect(function() LockScroll(container, true) end))
-    Track(list.MouseLeave:Connect(function() LockScroll(container, false) end))
-
-    local function RefreshSelector()
-        local sel = TP.selected
-        if sel and sel.Parent == Players then
-            selText.Text = sel.DisplayName .. "  (@" .. sel.Name .. ")"
-            selText.TextColor3 = COL_TEXT
+    local function refresh()
+        face.Visible, account.Visible = selected ~= nil, selected ~= nil
+        if selected then
+            face.Image = portrait(selected)
+            caption.Text, account.Text = selected.DisplayName, "@"..selected.Name
+            caption.Position, caption.Size = UDim2.fromOffset(48,5), UDim2.new(1,-76,0,20)
         else
-            TP.selected = nil
-            selText.Text = T("tp_select")
-            selText.TextColor3 = COL_SUB
+            caption.Text = T("tp_select")
+            caption.Position, caption.Size = UDim2.fromOffset(11,0), UDim2.new(1,-39,1,0)
         end
-        tpText.Text = T("tp_button")
+        arrow.Rotation = panel.Visible and 180 or 0
+        border.Color = panel.Visible and CurrentTheme.Accent or COL_LINE
+        action.BackgroundColor3 = Shade(CurrentTheme.Accent, selected and 0.35 or 0.68)
+        action.BackgroundTransparency = 0.08
+        actionText.Text = T("tp_button")
+        actionText.TextSize = Lang == "es" and 11 or 13
+        search.PlaceholderText = T("tp_search")
+        count.TextColor3 = CurrentTheme.Accent
+        list.ScrollBarImageColor3 = CurrentTheme.Accent
     end
 
-    local function RebuildList(exclude)
-        for _, c in ipairs(list:GetChildren()) do
-            if c:IsA("TextButton") or c:IsA("TextLabel") then c:Destroy() end
-        end
+    local function filter()
+        local q = search.Text:lower():match("^%s*(.-)%s*$")
         local n = 0
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer and plr ~= exclude then
-                n += 1
+        for _, item in ipairs(rows) do
+            local match = item.key:find(q,1,true) ~= nil
+            item.button.Visible = match
+            if match then n += 1 end
+        end
+        count.Text = tostring(n)
+        empty.Visible = n == 0
+        empty.Text = T(#rows == 0 and "tp_none" or "tp_no_match")
+        list.CanvasPosition = Vector2.new(0,0)
+        list.CanvasSize = UDim2.fromOffset(0,math.max(1,n)*50-4)
+        panel.Size = UDim2.new(1,0,0,52 + math.clamp(n,1,3)*50)
+    end
+
+    local function close()
+        panel.Visible = false
+        LockScroll(container, false)
+        refresh()
+    end
+
+    local function rebuild(exclude)
+        for _, item in ipairs(rows) do item.button:Destroy() end
+        table.clear(rows)
+        local players = Players:GetPlayers()
+        table.sort(players, function(a,b)
+            local x, y = a.DisplayName:lower(), b.DisplayName:lower()
+            if x == y then return a.Name:lower() < b.Name:lower() end
+            return x < y
+        end)
+        for _, p in ipairs(players) do
+            if p ~= LocalPlayer and p ~= exclude then
                 local b = Instance.new("TextButton")
-                b.BackgroundColor3 = COL_CARD
-                b.BackgroundTransparency = 0.3
-                b.BorderSizePixel = 0
-                b.AutoButtonColor = false
-                b.Size = UDim2.new(1, 0, 0, ROW_H - 4)
-                b.LayoutOrder = n
-                b.Font = Enum.Font.Gotham
-                b.TextSize = 13
-                b.TextColor3 = COL_TEXT
-                b.TextXAlignment = Enum.TextXAlignment.Left
-                b.TextTruncate = Enum.TextTruncate.AtEnd
-                b.Text = "  " .. plr.DisplayName .. "  (@" .. plr.Name .. ")"
-                b.Parent = list
-                Corner(b, UDim.new(0, 6))
-                OnTap(b, function()
-                    TP.selected = plr
-                    list.Visible = false
-                    LockScroll(container, false)
-                    RefreshSelector()
+                b.Name, b.Text = "Player_"..p.UserId, ""
+                b.Size, b.LayoutOrder = UDim2.new(1,-7,0,46), #rows+1
+                b.BackgroundColor3 = p == selected and Shade(CurrentTheme.Accent,0.55) or Color3.fromRGB(37,37,49)
+                b.BorderSizePixel, b.Parent = 0, list
+                Corner(b, UDim.new(0,8))
+                avatar(b).Image = portrait(p)
+                MakeText(b,p.DisplayName,14,Enum.Font.GothamMedium,COL_TEXT,
+                    UDim2.fromOffset(50,4),UDim2.new(1,-60,0,20))
+                MakeText(b,"@"..p.Name,12,Enum.Font.Gotham,COL_SUB,
+                    UDim2.fromOffset(50,24),UDim2.new(1,-60,0,17))
+                table.insert(rows,{button=b,key=(p.DisplayName.." @"..p.Name):lower()})
+                b.Activated:Connect(function()
+                    if not Active or p.Parent ~= Players then return end
+                    selected = p
+                    close()
                 end)
             end
         end
-        if n == 0 then
-            local e = MakeText(list, T("tp_none"), 13, Enum.Font.Gotham, COL_SUB,
-                UDim2.new(), UDim2.new(1, 0, 0, ROW_H - 4))
-            e.TextXAlignment = Enum.TextXAlignment.Center
-            n = 1
-        end
-        local contentH = n * ROW_H + 4
-        list.CanvasSize = UDim2.new(0, 0, 0, contentH)
-        list.Size = UDim2.new(1, 0, 0, math.min(contentH + 4, 170))
+        filter()
     end
 
-    OnTap(selBtn, function()
-        list.Visible = not list.Visible
-        if list.Visible then RebuildList() else LockScroll(container, false) end
-    end)
-
-    OnTap(tpBtn, function()
-        local target = TP.selected
+    Track(search:GetPropertyChangedSignal("Text"):Connect(filter))
+    Track(pick.Activated:Connect(function()
+        if panel.Visible then close(); return end
+        search.Text, panel.Visible = "", true
+        rebuild()
+        refresh()
+        task.defer(function()
+            if Active and panel.Visible then
+                container.CanvasPosition = Vector2.new(0, math.max(0,
+                    container.AbsoluteCanvasSize.Y-container.AbsoluteWindowSize.Y))
+            end
+        end)
+    end))
+    Track(list.MouseEnter:Connect(function()
+        if panel.Visible and list.AbsoluteCanvasSize.Y > list.AbsoluteWindowSize.Y then LockScroll(container,true) end
+    end))
+    Track(list.MouseLeave:Connect(function() LockScroll(container,false) end))
+    local page = tab.Canvas or container
+    Track(page:GetPropertyChangedSignal("Visible"):Connect(function()
+        if not page.Visible and panel.Visible then close() end
+    end))
+    Track(confirm.Activated:Connect(function()
+        local target = selected
         if not target or target.Parent ~= Players then
-            Notify({ Title = T("sec_tp"), Content = T("n_tp_none"), Duration = 3 })
+            Notify({Title=T("sec_tp"), Content=T("n_tp_none"), Duration=3})
             return
         end
         local tRoot = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
         local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
         if not (tRoot and myRoot) then
-            Notify({ Title = T("sec_tp"), Content = T("n_tp_fail"), Duration = 3 })
+            Notify({Title=T("sec_tp"), Content=T("n_tp_fail"), Duration=3})
             return
         end
+        close()
+        StopParkour()
         myRoot.CFrame = tRoot.CFrame
         pcall(function()
             myRoot.AssemblyLinearVelocity = Vector3.zero
             myRoot.AssemblyAngularVelocity = Vector3.zero
         end)
-        Notify({ Title = T("sec_tp"), Content = T("n_tp_ok", target.DisplayName), Duration = 3 })
-    end)
-
-    Track(Players.PlayerAdded:Connect(function()
-        if list.Visible then RebuildList() end
+        Notify({Title=T("sec_tp"), Content=T("n_tp_ok",target.DisplayName), Duration=3})
     end))
+    Track(Players.PlayerAdded:Connect(function() if panel.Visible then rebuild() end end))
     Track(Players.PlayerRemoving:Connect(function(p)
-        if TP.selected == p then TP.selected = nil end
-        RefreshSelector()
-        if list.Visible then RebuildList(p) end
+        if selected == p then selected = nil; refresh() end
+        if panel.Visible then rebuild(p) end
     end))
-
     UIRefreshers.tp = function()
         header.Text = T("sec_tp")
-        RefreshSelector()
-        if list.Visible then RebuildList() end
+        refresh()
+        if panel.Visible then filter() end
     end
-    UIRefreshers.tpColor = function() tpFrame.BackgroundColor3 = TPButtonColor() end
-
-    RefreshSelector()
-    return true
+    UIRefreshers.tpColor = function()
+        refresh()
+        if panel.Visible then rebuild() end
+    end
+    refresh()
 end
-
 BuildTeleportUI(Main)
 
 -- ==================== ESP ====================
