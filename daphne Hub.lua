@@ -404,10 +404,10 @@ local Strings = {
         sec_move = "Movement", sec_tp = "Teleport to player",
         parkour_miss = "No surface under the cursor. Aim at a visible platform.",
         parkour_t = "Get Parkour tool",
-        parkour_d = "Tap the ground or a platform to move. Unequip to stop.",
-        parkour_ready = "Equipped. Click or tap a destination.",
+        parkour_d = "Prioritizes the most jumps, even on a longer route. Tap a destination. Unequip to stop.",
+        parkour_ready = "More jumps first, even if it takes longer. Tap a destination.",
         parkour_surface = "Choose a walkable surface.",
-        parkour_none = "No reachable route found. Try a closer platform.",
+        parkour_none = "No connected route found. Check the next landing.",
         parkour_wait = "Wait for your character to spawn.",
         tp_search = "Search name or @username",
         tp_no_match = "No matching players",
@@ -452,10 +452,10 @@ local Strings = {
         sec_move = "Movimento", sec_tp = "Teleportar até jogador",
         parkour_miss = "O toque não atingiu uma superfície. Toque numa plataforma visível.",
         parkour_t = "Pegar ferramenta de parkour",
-        parkour_d = "Toque no chão ou numa plataforma para ir até lá. Desequipe para parar.",
-        parkour_ready = "Ferramenta equipada. Clique ou toque no destino.",
+        parkour_d = "Prioridade máxima para a rota com mais pulos, mesmo que demore mais. Toque no destino e desequipe para parar.",
+        parkour_ready = "Mais pulos têm prioridade, mesmo que demore mais. Toque no destino.",
         parkour_surface = "Escolha uma superfície onde dê para pisar.",
-        parkour_none = "Não encontrei um caminho. Tente uma plataforma mais próxima.",
+        parkour_none = "Não encontrei uma rota entre os apoios disponíveis.",
         parkour_wait = "Aguarde seu personagem aparecer.",
         tp_search = "Buscar nome ou @usuário",
         tp_no_match = "Nenhum jogador encontrado",
@@ -500,10 +500,10 @@ local Strings = {
         sec_move = "Movimiento", sec_tp = "Teletransportar a un jugador",
         parkour_miss = "No se detectó una superficie. Toca una plataforma visible.",
         parkour_t = "Obtener herramienta de parkour",
-        parkour_d = "Toca el suelo o una plataforma para ir allí. Desequípala para parar.",
-        parkour_ready = "Herramienta equipada. Haz clic o toca el destino.",
+        parkour_d = "Prioriza la ruta con más saltos, aunque tarde más. Toca el destino y desequípala para parar.",
+        parkour_ready = "Más saltos tienen prioridad, aunque tardes más. Toca el destino.",
         parkour_surface = "Elige una superficie donde puedas pisar.",
-        parkour_none = "No se encontró una ruta. Prueba una plataforma más cercana.",
+        parkour_none = "No hay ruta entre las plataformas disponibles.",
         parkour_wait = "Espera a que aparezca tu personaje.",
         tp_search = "Buscar nombre o @usuario",
         tp_no_match = "Sin coincidencias",
@@ -548,10 +548,10 @@ local Strings = {
         sec_move = "Движение", sec_tp = "Телепорт к игроку",
         parkour_miss = "Поверхность не найдена. Нажмите на видимую платформу.",
         parkour_t = "Получить инструмент паркура",
-        parkour_d = "Нажмите на землю или платформу, чтобы идти туда. Уберите инструмент для остановки.",
-        parkour_ready = "Инструмент экипирован. Нажмите на цель.",
+        parkour_d = "Приоритет у маршрута с наибольшим числом прыжков, даже если он дольше. Нажмите на цель. Уберите инструмент для остановки.",
+        parkour_ready = "Больше прыжков важнее скорости. Нажмите на цель.",
         parkour_surface = "Выберите поверхность, на которой можно стоять.",
-        parkour_none = "Путь не найден. Выберите платформу поближе.",
+        parkour_none = "Не удалось связать доступные платформы.",
         parkour_wait = "Дождитесь появления персонажа.",
         tp_search = "Имя или @пользователь",
         tp_no_match = "Игроки не найдены",
@@ -1913,6 +1913,7 @@ local function SetupParkour()
     local pathfinder = game:GetService("PathfindingService")
     local binding = "DaphneParkour_" .. LocalPlayer.UserId
     local tool, current, enabled
+    local selection = 0
     local UP, ZERO = Vector3.new(0, 1, 0), Vector3.zero
     local function flat(v) return Vector3.new(v.X, 0, v.Z) end
 
@@ -1926,6 +1927,7 @@ local function SetupParkour()
     end
 
     local function stop()
+        selection += 1
         local job = current
         if not job then return end
         current = nil
@@ -1938,19 +1940,17 @@ local function SetupParkour()
 
     -- A malha do Roblox nem sempre liga as plataformas de um obby.
     -- Procura apoios locais e testa o volume do avatar ao longo de cada arco.
-    local function platformRoute(job)
-        local hum, root, goal = job.hum, job.root, job.goal
+    local function platformRoute(job, goal, finish, staged)
+        local hum, root = job.hum, job.root
         local offset = goal - root.Position
-        -- Mantém o limite de consultas e permite sequências longas de saltos.
-        if offset.Magnitude > 480 then return end
         local floor = workspace:Raycast(root.Position, -UP * (job.feet + 1.5), job.params)
         if not floor then return end
-        local start, finish = floor.Instance, job.surface
+        local start = floor.Instance
         local function usable(p)
             return p:IsA("Part") and p.Shape == Enum.PartType.Block and p.Anchored and p.CanCollide
                 and p.CFrame.UpVector.Y > 0.999 and math.min(p.Size.X, p.Size.Z) >= 1.8
         end
-        if not (usable(start) and usable(finish)) then return end
+        if not usable(start) then return end
 
         local g, speed = workspace.Gravity, hum.WalkSpeed
         if g <= 0 or speed <= 0 or not hum:GetStateEnabled(Enum.HumanoidStateType.Jumping) then return end
@@ -1961,7 +1961,9 @@ local function SetupParkour()
         local center = UP * (volume.Y / 2 + 0.24)
         local casts = 0
         local function obstacle(a, b)
-            if (b-a).Magnitude < 0.04 then return nil end
+            local distance = (b-a).Magnitude
+            if distance < 0.04 then return nil end
+            if distance > 1023 then return {} end -- fora do alcance de um Blockcast
             casts += 1
             if casts % 90 == 0 then
                 task.wait()
@@ -2037,6 +2039,17 @@ local function SetupParkour()
             if source ~= p then
                 local direct = attempt(a, b, {})
                 if direct then return direct end
+                -- Apoio sobre uma base larga: a projeção mais próxima pode ficar
+                -- dentro do bloco. Saia ou aterrise além da borda que leva à meta.
+                if b.Y < a.Y - 0.5 then
+                    local dir = flat(goal-node.pos)
+                    if dir.Magnitude > 0.1 then
+                        local lip = edge(source,goal,0)
+                        local exit = edge(p,lip + dir.Unit*(radius+0.65),radius+0.4)
+                        local down = attempt(edge(source,lip,0.78),exit,{})
+                        if down then return down end
+                    end
+                end
             elseif not obstacle(node.pos, goal) then
                 return {prev=node, part=p, pos=goal}
             end
@@ -2088,72 +2101,198 @@ local function SetupParkour()
         query.FilterType = Enum.RaycastFilterType.Exclude
         query.FilterDescendantsInstances = {job.char}
         query.CollisionGroup = job.params.CollisionGroup
-        query.RespectCanCollide, query.MaxParts = true, 80
-        local size = Vector3.new(math.abs(offset.X)+28, math.abs(offset.Y)+22, math.abs(offset.Z)+28)
-        local parts = {finish}
+        query.RespectCanCollide = true
+        local size = Vector3.new(math.abs(offset.X)+54, math.abs(offset.Y)+38, math.abs(offset.Z)+54)
+        local parts = {}
+        if finish and usable(finish) then table.insert(parts, finish) end
         for _, p in ipairs(workspace:GetPartBoundsInBox(CFrame.new(root.Position + offset/2), size, query)) do
-            if p ~= start and p ~= finish and usable(p) then table.insert(parts, p) end
+            if p ~= start and p ~= finish and not job.passed[p] and usable(p) then
+                table.insert(parts, p)
+            end
         end
-        local queue = {{part = start, pos = floor.Position}}
-        local seen, index = {}, 1
-        while index <= #queue and casts < 1800 and current == job do
-            local node = queue[index]
-            for _, p in ipairs(parts) do
-                if casts >= 1800 then return end
-                if not seen[p] then
-                    local nextNode = connect(node, p)
-                    if nextNode then
-                        if p == finish then
-                            local steps = {{Position = goal}}
-                            while nextNode and nextNode.jump do
-                                table.insert(steps, 1, nextNode.jump)
-                                table.insert(steps, 1, {Position = nextNode.launch, launch = true})
-                                nextNode = nextNode.prev
+        if #parts == 0 then return end
+        -- Um mesmo apoio pode ser alcançado por lados diferentes. A lista de
+        -- visitados pertence à rota, não à busca inteira. Aceita desvios temporários.
+        local function contains(node, p)
+            while node do
+                if node.part == p then return true end
+                node = node.prev
+            end
+            return false
+        end
+        local function better(node, old)
+            if not old or node.jumps ~= old.jumps then return not old or node.jumps > old.jumps end
+            if math.abs(node.walk - old.walk) > 0.01 then return node.walk < old.walk end
+            return node.remaining < old.remaining
+        end
+        local first = {part=start, pos=floor.Position, jumps=0, walk=0}
+        local frontier = {first}
+        local best, onward
+        local work, initial = 0, (job.goal-floor.Position).Magnitude
+        local exhausted = false
+        local cache = {}
+        -- Guarda alternativas por ponto de aterrissagem sem recalcular os arcos.
+        local function transition(node, p)
+            local byPos = cache[node.part]
+            if not byPos then byPos = {}; cache[node.part] = byPos end
+            local row = byPos[node.pos]
+            if not row then row = {}; byPos[node.pos] = row end
+            if row[p] == nil then
+                local result = connect(node,p)
+                row[p] = result or false
+            end
+            if not row[p] then return end
+            local nextNode = table.clone(row[p])
+            nextNode.prev = node
+            return nextNode
+        end
+
+        -- Compara caminhos completos antes de escolher. Os orçamentos limitam
+        -- trabalho por etapa, não a distância total nem a quantidade de etapas.
+        while #frontier > 0 and current == job and not exhausted do
+            local candidates, perPart = {}, {}
+            for _, node in ipairs(frontier) do
+                for _, p in ipairs(parts) do
+                    work += 1
+                    if work % 600 == 0 then
+                        task.wait()
+                        if current ~= job then return end
+                    end
+                    if casts >= 3600 or work > 44000 then exhausted = true; break end
+                    if (p == finish or not contains(node,p)) and
+                        not (job.failed[node.part] and job.failed[node.part][p]) then
+                        local nextNode = transition(node, p)
+                        if nextNode and nextNode.jump then
+                            nextNode.jumps = node.jumps + 1
+                            nextNode.walk = node.walk + (nextNode.launch-node.pos).Magnitude
+                            nextNode.remaining = (job.goal-nextNode.pos).Magnitude
+                            if p == finish then
+                                nextNode.walk += (nextNode.pos-goal).Magnitude
+                                nextNode.endPoint = goal
+                                if better(nextNode,best) then best = nextNode end
+                            else
+                                if staged and nextNode.remaining < initial - 36 then
+                                    nextNode.endPoint = nextNode.pos
+                                    if better(nextNode,onward) then onward = nextNode end
+                                end
+                                table.insert(candidates, nextNode)
                             end
-                            return steps
                         end
-                        seen[p] = true
-                        table.insert(queue, nextNode)
                     end
                 end
+                if exhausted then break end
             end
-            index += 1
+            table.sort(candidates, function(a,b)
+                return a.remaining + a.walk * 0.2 < b.remaining + b.walk * 0.2
+            end)
+            frontier = {}
+            for _, n in ipairs(candidates) do
+                local kept = perPart[n.part] or 0
+                if kept < 4 then
+                    table.insert(frontier,n)
+                    perPart[n.part] = kept+1
+                    if #frontier == 48 then break end
+                end
+            end
         end
+        if onward and better(onward,best) then best = onward end
+        if not best then return end
+        local result = {jumps=best.jumps, walk=best.walk, steps={{Position=best.endPoint}}}
+        while best and best.jump do
+            local jump = table.clone(best.jump)
+            jump.from, jump.to = best.prev.part, best.part
+            jump.origin, jump.destination = jump.from.CFrame, jump.to.CFrame
+            table.insert(result.steps,1,jump)
+            table.insert(result.steps,1,{Position=best.launch,launch=true})
+            best = best.prev
+        end
+        return result
     end
 
-    local function compute(job)
-        if current ~= job then return end
-        -- Se a malha falhou durante o salto, tente outra geometria na próxima tentativa.
-        if job.retryGeometry then
-            local route = platformRoute(job)
-            if route or current ~= job then return route end
-        end
+    local function nativeRoute(job, goal)
         local path = pathfinder:CreatePath({
             AgentRadius = math.ceil(job.width/2), AgentHeight = math.ceil(job.height),
             AgentCanJump = job.hum:GetStateEnabled(Enum.HumanoidStateType.Jumping),
             AgentCanClimb = true, WaypointSpacing = 3,
         })
         job.path = path
-        local ok = pcall(function() path:ComputeAsync(job.root.Position, job.goal + UP*0.5) end)
+        local ok = pcall(function() path:ComputeAsync(job.root.Position, goal + UP*0.5) end)
+        if not ok or current ~= job or path.Status ~= Enum.PathStatus.Success then return end
+        local points = path:GetWaypoints()
+        if #points == 0 or (points[#points].Position-goal).Magnitude >= 3 then return end
+        local steps, jumps, walk = {}, 0, 0
+        for i = 2, #points do
+            local pt = points[i]
+            local jump = pt.Action == Enum.PathWaypointAction.Jump
+            if jump then jumps += 1 else walk += (pt.Position-points[i-1].Position).Magnitude end
+            table.insert(steps, {Position=pt.Position, jump=jump})
+        end
+        table.insert(steps,{Position=goal})
+        return {steps=steps, jumps=jumps, walk=walk}
+    end
+
+    -- A posição marcada não muda. Em percursos longos, cada parada intermediária
+    -- inicia uma nova busca com as plataformas que já entraram no mapa local.
+    local function compute(job)
         if current ~= job then return end
-        if ok and path.Status == Enum.PathStatus.Success then
-            local points = path:GetWaypoints()
-            local last = points[#points]
-            if last and (last.Position-job.goal).Magnitude < 3 then
-                local steps = {}
-                for i = 2, #points do
-                    local pt = points[i]
-                    table.insert(steps, {Position=pt.Position, jump=pt.Action==Enum.PathWaypointAction.Jump})
+        local start = job.root.Position - UP * job.feet
+        local delta = job.goal-start
+        local staged = delta.Magnitude > 192
+        local goal, surface = job.goal, job.surface
+        local alternatives = {}
+        if staged then
+            local center = start + delta.Unit * 144
+            goal, surface = center, nil
+            for _, length in ipairs({144,128,112,96,80,64,48}) do
+                local probe = start + delta.Unit * length
+                local hit = workspace:Raycast(probe + UP*36, -UP*72, job.params)
+                if hit and hit.Normal.Y >= 0.55 and (hit.Position-job.goal).Magnitude < delta.Magnitude-24 then
+                    if not surface then
+                        goal, surface = hit.Position, hit.Instance
+                    else
+                        table.insert(alternatives,hit.Position)
+                    end
                 end
-                table.insert(steps, {Position=job.goal})
-                job.blocked = path.Blocked:Connect(function(i)
-                    if job.path == path and i >= job.index+1 then job.replan = true end
-                end)
-                return steps
             end
         end
+        local function tryRoute(planner, ...)
+            local ok, route = pcall(planner, job, ...)
+            if ok then return route end
+            if current == job then warn("[daphne hub] Parkour", route) end
+        end
+        local parkour = tryRoute(platformRoute, goal, surface, staged)
+        if current ~= job then return end
+        local normal = surface and tryRoute(nativeRoute,goal)
+        if current ~= job then return end
+        -- Uma sondagem pode cair sobre um telhado inacessível. Tenta paradas
+        -- mais próximas ou deixa a malha contornar o obstáculo até o destino.
+        if staged and not parkour and not normal then
+            table.insert(alternatives,job.goal)
+            for _, point in ipairs(alternatives) do
+                clearPath(job)
+                normal = tryRoute(nativeRoute, point)
+                if current ~= job then return end
+                if normal then
+                    staged = point ~= job.goal
+                    break
+                end
+            end
+        end
+        -- Prioridade absoluta: mais saltos úteis. Menos caminhada só desempata.
+        job.staged = staged
+        if parkour and (not normal or parkour.jumps > normal.jumps or
+            (parkour.jumps == normal.jumps and parkour.walk <= normal.walk)) then
+            clearPath(job)
+            return parkour.steps
+        end
+        if normal then
+            local path = job.path
+            job.blocked = path.Blocked:Connect(function(i)
+                if job.path == path and i >= job.index+1 then job.replan = true end
+            end)
+            return normal.steps
+        end
         clearPath(job)
-        if not job.retryGeometry then return platformRoute(job) end
     end
 
     local function fail()
@@ -2192,12 +2331,26 @@ local function SetupParkour()
         if (job.replan or job.stalled > 1.6) and grounded then
             if job.retries >= 3 then fail(); return end
             job.retries += 1
-            job.retryGeometry = not job.replan and job.retries % 2 == 1
+            local failed = job.steps[job.index]
+            if failed.launch then failed = job.steps[job.index+1] end
+            if failed and failed.from then
+                job.failed[failed.from] = job.failed[failed.from] or {}
+                job.failed[failed.from][failed.to] = true
+            end
             plan(job)
             return
         end
         if job.stalled > 4 then fail(); return end
         local step = job.steps[job.index]
+        -- Confere o próximo apoio antes de sair do chão. Um obstáculo novo
+        -- ou uma peça deslocada não deve repetir a mesma tentativa em vão.
+        if step.from and not job.air and (not step.to.CanCollide or
+            step.to.CFrame ~= step.destination or step.from.CFrame ~= step.origin
+            or not step.to:IsDescendantOf(workspace)) then
+            job.replan = true
+            hum:Move(ZERO,false)
+            return
+        end
         local feet = root.Position - UP*job.feet
         local delta = step.Position - feet
         local direction = flat(delta)
@@ -2209,8 +2362,19 @@ local function SetupParkour()
                 -- Confirma a chegada após frear para corrigir a inércia dos últimos passos.
                 hum:Move(ZERO, false)
                 job.settled = (job.settled or 0) + dt
-                if job.settled >= 0.08 then stop() end
+                if job.settled >= 0.08 then
+                    if job.staged then
+                        job.retries = 0
+                        plan(job)
+                    else
+                        stop()
+                    end
+                end
                 return
+            end
+            if step.from then
+                job.passed[step.from] = true
+                job.retries = 0
             end
             job.index += 1
             job.best, job.stalled, job.air = math.huge, 0, nil
@@ -2250,7 +2414,31 @@ local function SetupParkour()
     -- A câmera aplica a margem da barra superior exatamente uma vez.
     local function pickSurface(cam, point, params)
         local ray = cam:ScreenPointToRay(point.X, point.Y)
-        local hit = workspace:Raycast(ray.Origin, ray.Direction * 3000, params)
+        -- O Roblox limita cada raio a 15 mil studs. Continue em trechos
+        -- sobrepostos até o fim da geometria carregada, sem teto para o percurso.
+        local length = 14900
+        local hit = workspace:Raycast(ray.Origin, ray.Direction * length, params)
+        if not hit then
+            local ok, cf, size = pcall(workspace.GetBoundingBox, workspace)
+            local extent = ok and (cf.Position-ray.Origin).Magnitude + size.Magnitude/2 or 0
+            local terrain = workspace.Terrain
+            if terrain then
+                local limit = terrain.MaxExtents.Max
+                local bounds = Vector3.new(limit.X,limit.Y,limit.Z) * 4
+                extent = math.max(extent, ray.Origin.Magnitude + bounds.Magnitude)
+            end
+            local distance, ticket, count = length - 1, selection, 0
+            while not hit and distance < extent do
+                count += 1
+                if count % 32 == 0 then
+                    task.wait()
+                    if ticket ~= selection or not Active then return end
+                end
+                local origin = ray.Origin + ray.Direction * distance
+                hit = workspace:Raycast(origin, ray.Direction * length, params)
+                distance += length - 1
+            end
+        end
         if not hit then return nil, "parkour_miss" end
         if hit.Normal.Y >= 0.55 then return hit end
 
@@ -2294,7 +2482,10 @@ local function SetupParkour()
         params.CollisionGroup = root.CollisionGroup
         stop()
         local hit, problem = pickSurface(cam, point, params)
-        if not hit then message(problem); return end
+        if not hit then
+            if problem then message(problem) end
+            return
+        end
         local goal = hit.Position
         local feet = hum.HipHeight + root.Size.Y / 2
         if hum.RigType == Enum.HumanoidRigType.R6 then
@@ -2313,6 +2504,7 @@ local function SetupParkour()
             char=char, root=root, hum=hum, feet=feet, marker=marker,
             width=math.max(1,root.Size.X), height=math.max(3,feet+root.Size.Y),
             goal=goal, surface=hit.Instance, params=params, retries=0, elapsed=0,
+            passed={}, failed={},
         }
         current = job
         job.death = hum.Died:Connect(function() if current == job then stop() end end)
